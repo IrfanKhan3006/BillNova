@@ -330,6 +330,10 @@ model Invoice {
   convertedInvoiceId         String?
   convertedFromAdvanceNumber String?
 
+  // Cancellation (status VOID) — why, and when
+  cancelReason String?
+  cancelledAt  DateTime?
+
   // Clinic details (shown only when the tenant's businessType is CLINIC)
   doctorName String?
   diagnosis  String?

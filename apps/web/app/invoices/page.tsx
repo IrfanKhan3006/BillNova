@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import SidebarLayout from '../components/SidebarLayout';
 import { api } from '../lib/api';
-import { FileText, Search, Printer, Receipt, CalendarRange, X, Download, Pencil } from 'lucide-react';
+import { FileText, Search, Printer, Receipt, CalendarRange, X, Download, Pencil, Ban } from 'lucide-react';
+import { toast } from '../store/uiStore';
 import { useAuthStore } from '../store/authStore';
 import { partyLabels } from '../lib/labels';
 import { downloadCsv, csvDate, csvAmount } from '../lib/exportCsv';
@@ -22,6 +23,8 @@ interface Invoice {
   amountDue: number;
   isAdvance?: boolean;
   advanceConverted?: boolean;
+  cancelReason?: string | null;
+  cancelledAt?: string | null;
   customer: { name: string; gstin?: string | null; phone?: string | null } | null;
 }
 
@@ -48,6 +51,32 @@ export default function InvoicesPage() {
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+
+  // Cancelling asks for a reason, so a VOID bill is never unexplained.
+  const [cancelTarget, setCancelTarget] = useState<Invoice | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+
+  const submitCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+    setCancelling(true);
+    try {
+      const updated = await api.patch(`/invoices/${cancelTarget.id}/cancel`, {
+        reason: cancelReason.trim(),
+      });
+      setInvoices((prev) =>
+        prev.map((i) => (i.id === updated.id ? { ...i, ...updated } : i)),
+      );
+      toast.success(`${cancelTarget.invoiceNumber} cancelled.`);
+      setCancelTarget(null);
+      setCancelReason('');
+    } catch (err: any) {
+      toast.error(err.message || 'Could not cancel this bill.');
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   // Debounce search so we don't hit the API on every keystroke.
   useEffect(() => {
@@ -192,6 +221,14 @@ export default function InvoicesPage() {
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${STATUS_STYLE[inv.status] || 'bg-zinc-500/10 text-zinc-500'}`}>
                           {inv.status}
                         </span>
+                        {inv.status === 'VOID' && inv.cancelReason && (
+                          <p
+                            className="mt-1 max-w-[220px] truncate text-[10px] text-zinc-500"
+                            title={`${inv.cancelReason}${inv.cancelledAt ? ` — ${new Date(inv.cancelledAt).toLocaleDateString('en-IN')}` : ''}`}
+                          >
+                            {inv.cancelReason}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 text-right font-semibold text-zinc-900 dark:text-white">{inr(inv.totalAmount)}</td>
                       <td className="py-3 text-right">{inr(inv.amountDue || 0)}</td>
@@ -204,6 +241,21 @@ export default function InvoicesPage() {
                             <Pencil className="h-3.5 w-3.5" /> Edit
                           </Link>
                         )}
+                        {!isUser &&
+                          !inv.advanceConverted &&
+                          inv.status !== 'VOID' &&
+                          (inv.amountPaid || 0) === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelTarget(inv);
+                                setCancelReason('');
+                              }}
+                              className="mr-2 inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-500/30 px-2.5 py-1 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                            >
+                              <Ban className="h-3.5 w-3.5" /> Cancel
+                            </button>
+                          )}
                         <Link
                           href={`/billing?invoiceId=${inv.id}`}
                           className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-1 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
@@ -226,6 +278,66 @@ export default function InvoicesPage() {
           )}
         </div>
       </div>
+
+      {/* Cancel bill — the reason is required, and stays on the record */}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
+            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-5 py-4">
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
+                Cancel {cancelTarget.invoiceNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={submitCancel} className="space-y-4 p-5">
+              <p className="text-xs text-zinc-500">
+                The bill keeps its number but stops counting in sales and reports.
+                This cannot be undone.
+              </p>
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Reason for cancelling *
+                </label>
+                <textarea
+                  required
+                  minLength={3}
+                  maxLength={500}
+                  rows={3}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="e.g. Billed to the wrong patient"
+                  className="mt-1.5 block w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[10px] text-zinc-500">
+                  Shown against this bill from now on, so anyone who opens it later knows why.
+                </p>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCancelTarget(null)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  Keep the bill
+                </button>
+                <button
+                  type="submit"
+                  disabled={cancelling || cancelReason.trim().length < 3}
+                  className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {cancelling ? 'Cancelling...' : 'Cancel this bill'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </SidebarLayout>
   );
 }
