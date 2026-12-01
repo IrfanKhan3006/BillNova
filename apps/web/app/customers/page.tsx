@@ -20,6 +20,8 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { toast, showConfirm } from '../store/uiStore';
+import { useAuthStore } from '../store/authStore';
+import { partyLabels, patientSummary, GENDER_OPTIONS } from '../lib/labels';
 
 interface Customer {
   id: string;
@@ -29,6 +31,8 @@ interface Customer {
   address?: string;
   gstin?: string;
   notes?: string;
+  age?: number | null;
+  gender?: string | null;
   outstandingBalance: number;
 }
 
@@ -57,6 +61,9 @@ export default function CustomersPage() {
   const [commentDraft, setCommentDraft] = useState('');
   const [commentSaving, setCommentSaving] = useState(false);
   const [isCommentHistoryOpen, setIsCommentHistoryOpen] = useState(false);
+  const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
+
   const [ledger, setLedger] = useState<LedgerItem[]>([]);
   
   const [search, setSearch] = useState('');
@@ -74,6 +81,8 @@ export default function CustomersPage() {
     phone: '',
     address: '',
     gstin: '',
+    age: '',
+    gender: '',
     outstandingBalance: 0,
   });
 
@@ -191,6 +200,8 @@ export default function CustomersPage() {
       phone: '',
       address: '',
       gstin: '',
+      age: '',
+      gender: '',
       outstandingBalance: 0,
     });
     setIsModalOpen(true);
@@ -205,6 +216,8 @@ export default function CustomersPage() {
       phone: c.phone || '',
       address: c.address || '',
       gstin: c.gstin || '',
+      age: c.age ? String(c.age) : '',
+      gender: c.gender || '',
       outstandingBalance: c.outstandingBalance,
     });
     setIsModalOpen(true);
@@ -213,17 +226,23 @@ export default function CustomersPage() {
   const handleModalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const { id, ...payload } = form;
+      const { id, age, gender, ...rest } = form;
+      // Empty inputs must be omitted: the API validates age as an integer and
+      // gender against a fixed list, so '' would be rejected.
+      const payload: Record<string, unknown> = { ...rest };
+      const parsedAge = parseInt(String(age), 10);
+      payload.age = Number.isFinite(parsedAge) && parsedAge > 0 ? parsedAge : null;
+      payload.gender = gender || null;
       if (modalMode === 'create') {
         const newCustomer = await api.post('/customers', payload);
         setCustomers((prev) => [newCustomer, ...prev]);
         setSelectedCustomer(newCustomer);
-        toast.success(`Customer "${newCustomer.name}" created successfully!`);
+        toast.success(`${L.party} "${newCustomer.name}" created successfully!`);
       } else {
         const updated = await api.patch(`/customers/${form.id}`, payload);
         setCustomers((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
         setSelectedCustomer(updated);
-        toast.success(`Customer "${updated.name}" updated successfully!`);
+        toast.success(`${L.party} "${updated.name}" updated successfully!`);
       }
       setIsModalOpen(false);
     } catch (err: any) {
@@ -273,7 +292,7 @@ export default function CustomersPage() {
             className="flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 transition"
           >
             <Plus className="h-4.5 w-4.5" />
-            <span>Add Customer</span>
+            <span>{L.addParty}</span>
           </button>
         </div>
 
@@ -329,7 +348,7 @@ export default function CustomersPage() {
                   </div>
                 ))
               ) : (
-                <div className="py-12 text-center text-zinc-500 text-sm">No customers found.</div>
+                <div className="py-12 text-center text-zinc-500 text-sm">No {L.partyLower}s found.</div>
               )}
             </div>
           </div>
@@ -361,6 +380,11 @@ export default function CustomersPage() {
                           GST: <span className="uppercase text-emerald-400 font-semibold">{selectedCustomer.gstin}</span>
                         </span>
                       )}
+                      {L.isClinic && patientSummary(selectedCustomer) && (
+                        <span className="flex items-center gap-1 text-zinc-300 font-semibold">
+                          {patientSummary(selectedCustomer)}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -368,14 +392,14 @@ export default function CustomersPage() {
                     <button
                       onClick={() => openEditModal(selectedCustomer)}
                       className="p-2 bg-zinc-800 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-700 transition"
-                      title="Edit Customer"
+                      title={`Edit ${L.party}`}
                     >
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => handleDelete(selectedCustomer.id)}
                       className="p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 hover:bg-red-500 hover:text-zinc-950 transition"
-                      title="Delete Customer"
+                      title={`Delete ${L.party}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -568,7 +592,7 @@ export default function CustomersPage() {
             <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
               <div className="flex items-center justify-between mb-6">
                 <h3 className="text-lg font-bold text-white">
-                  {modalMode === 'create' ? 'Add New Customer' : 'Edit Customer Details'}
+                  {modalMode === 'create' ? `Add New ${L.party}` : `Edit ${L.party} Details`}
                 </h3>
                 <button onClick={() => setIsModalOpen(false)} className="text-zinc-400 hover:text-white">
                   <X className="h-5 w-5" />
@@ -577,7 +601,7 @@ export default function CustomersPage() {
 
               <form onSubmit={handleModalSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-300">Customer Name *</label>
+                  <label className="block text-xs font-semibold text-zinc-300">{L.party} Name *</label>
                   <input
                     type="text"
                     required
@@ -598,6 +622,36 @@ export default function CustomersPage() {
                     placeholder="e.g. 9876543210"
                   />
                 </div>
+
+                {L.isClinic && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-300">Age</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={150}
+                        value={form.age}
+                        onChange={(e) => setForm({ ...form, age: e.target.value })}
+                        className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                        placeholder="e.g. 32"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-300">Gender</label>
+                      <select
+                        value={form.gender}
+                        onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                        className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value="">Not specified</option>
+                        {GENDER_OPTIONS.map((g) => (
+                          <option key={g.value} value={g.value}>{g.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-zinc-300">Email Address</label>

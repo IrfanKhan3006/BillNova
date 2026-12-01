@@ -91,7 +91,7 @@ model Tenant {
   challansEnabled       Boolean @default(false)
 
   // Business Type & Inventory Setting
-  businessType   String  @default("RETAIL") // "RETAIL", "SERVICES_TRAVEL", "WHOLESALE", "MANUFACTURING", "SERVICES_GENERAL"
+  businessType   String  @default("RETAIL") // "RETAIL", "SERVICES_TRAVEL", "WHOLESALE", "MANUFACTURING", "SERVICES_GENERAL", "SALOON", "CLINIC"
   trackInventory Boolean @default(true)
   theme          String  @default("LIGHT") // "LIGHT", "DARK"
 
@@ -212,6 +212,8 @@ model Customer {
   address            String?
   gstin              String?
   notes              String? // free-text comment about this customer
+  age                Int? // clinic businesses: patient age
+  gender             String? // clinic businesses: "MALE" | "FEMALE" | "OTHER"
   outstandingBalance Float     @default(0)
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
@@ -327,6 +329,10 @@ model Invoice {
   advanceConverted           Boolean @default(false)
   convertedInvoiceId         String?
   convertedFromAdvanceNumber String?
+
+  // Clinic details (shown only when the tenant's businessType is CLINIC)
+  doctorName String?
+  diagnosis  String?
 
   // e-Invoice fields
   irn     String?

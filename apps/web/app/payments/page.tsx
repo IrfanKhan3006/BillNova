@@ -17,6 +17,8 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { toast } from '../store/uiStore';
+import { useAuthStore } from '../store/authStore';
+import { partyLabels } from '../lib/labels';
 
 interface Payment {
   id: string;
@@ -47,6 +49,8 @@ interface Invoice {
 }
 
 export default function PaymentsPage() {
+  const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -225,7 +229,7 @@ export default function PaymentsPage() {
               <table className="w-full text-left text-sm border-collapse">
                 <thead>
                   <tr className="border-b border-zinc-800 text-zinc-400 text-xs font-bold uppercase bg-zinc-900/20">
-                    <th className="p-4">Customer Name</th>
+                    <th className="p-4">{L.party} Name</th>
                     <th className="p-4">Payment Date</th>
                     <th className="p-4">Method / Ref</th>
                     <th className="p-4">Linked Invoice</th>

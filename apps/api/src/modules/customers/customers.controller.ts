@@ -10,7 +10,16 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { IsString, IsEmail, IsOptional, IsNumber } from 'class-validator';
+import {
+  IsString,
+  IsEmail,
+  IsOptional,
+  IsNumber,
+  IsInt,
+  IsIn,
+  Min,
+  Max,
+} from 'class-validator';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { Role } from '@prisma/client';
@@ -43,6 +52,16 @@ class CreateCustomerDto {
   notes?: string;
 
   @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(150)
+  age?: number;
+
+  @IsOptional()
+  @IsIn(['MALE', 'FEMALE', 'OTHER'])
+  gender?: string;
+
+  @IsOptional()
   @IsNumber()
   outstandingBalance?: number;
 }
@@ -71,6 +90,16 @@ class UpdateCustomerDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(150)
+  age?: number;
+
+  @IsOptional()
+  @IsIn(['MALE', 'FEMALE', 'OTHER'])
+  gender?: string;
 
   @IsOptional()
   @IsNumber()

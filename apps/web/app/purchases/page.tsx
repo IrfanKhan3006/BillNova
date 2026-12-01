@@ -163,7 +163,8 @@ export default function PurchasesPage() {
     user?.tenant?.trackInventory !== false &&
     !isTravel &&
     user?.tenant?.businessType !== 'SERVICES_GENERAL' &&
-    user?.tenant?.businessType !== 'SALOON';
+    user?.tenant?.businessType !== 'SALOON' &&
+    user?.tenant?.businessType !== 'CLINIC';
 
   // Tax Mode: Intra-state (CGST + SGST) vs Inter-state (IGST)
   const [taxMode, setTaxMode] = useState<'INTRA' | 'INTER'>('INTRA');

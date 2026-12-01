@@ -7,6 +7,8 @@ import SidebarLayout from '../components/SidebarLayout';
 import FeatureGate from '../components/FeatureGate';
 import { api } from '../lib/api';
 import { toast } from '../store/uiStore';
+import { useAuthStore } from '../store/authStore';
+import { partyLabels } from '../lib/labels';
 import {
   Wallet,
   Clock,
@@ -66,6 +68,8 @@ interface AdvanceInvoice {
 }
 
 export default function AdvanceBillsPage() {
+  const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
   const router = useRouter();
   const [invoices, setInvoices] = useState<AdvanceInvoice[]>([]);
   const [loading, setLoading] = useState(true);
@@ -353,7 +357,7 @@ export default function AdvanceBillsPage() {
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-zinc-400" />
               <input
                 type="text"
-                placeholder="Search by Bill #, Customer Name, or Phone..."
+                placeholder={`Search by Bill #, ${L.party} Name, or Phone...`}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full rounded-xl bg-white dark:bg-zinc-950 pl-9 pr-4 py-2 text-xs font-medium text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800 focus:outline-hidden focus:ring-2 focus:ring-amber-500/50"
@@ -406,7 +410,7 @@ export default function AdvanceBillsPage() {
                   <thead>
                     <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 text-zinc-600 dark:text-zinc-400 text-[11px] uppercase font-bold tracking-wider">
                       <th className="py-3 px-4">Bill Number</th>
-                      <th className="py-3 px-4">Customer</th>
+                      <th className="py-3 px-4">{L.party}</th>
                       <th className="py-3 px-4">Bill Date</th>
                       <th className="py-3 px-4">Installments History</th>
                       <th className="py-3 px-4">Total Amount</th>

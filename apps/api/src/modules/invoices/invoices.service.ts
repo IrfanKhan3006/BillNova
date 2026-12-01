@@ -154,7 +154,18 @@ export class InvoicesService {
         amountPaid: true,
         amountDue: true,
         notes: true,
-        customer: { select: { name: true, phone: true, address: true, gstin: true } },
+        doctorName: true,
+        diagnosis: true,
+        customer: {
+          select: {
+            name: true,
+            phone: true,
+            address: true,
+            gstin: true,
+            age: true,
+            gender: true,
+          },
+        },
         items: {
           select: {
             name: true,
@@ -176,6 +187,7 @@ export class InvoicesService {
             logoUrl: true,
             upiId: true,
             googleReviewUrl: true,
+            businessType: true,
           },
         },
       },
@@ -203,6 +215,9 @@ export class InvoicesService {
       irn,
       ackNo,
       ackDate,
+
+      doctorName,
+      diagnosis,
 
       consigneeName,
       consigneeAddress,
@@ -388,6 +403,9 @@ export class InvoicesService {
           irn,
           ackNo,
           ackDate: ackDate ? new Date(ackDate) : null,
+
+          doctorName,
+          diagnosis,
 
           consigneeName,
           consigneeAddress,
