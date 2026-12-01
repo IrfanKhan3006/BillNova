@@ -32,6 +32,8 @@ export interface PartyLabels {
   selectParty: string;
   /** "No customers yet." / "No patients yet." — sentence case, mid-sentence. */
   partyLower: string;
+  /** The line-item column: "Particulars" / "Treatment". */
+  lineItem: string;
   /** True only for clinics, which also get the consultation fields. */
   isClinic: boolean;
 }
@@ -44,6 +46,7 @@ const CUSTOMER: PartyLabels = {
   addParty: 'Add Customer',
   selectParty: 'Select Customer',
   partyLower: 'customer',
+  lineItem: 'Particulars',
   isClinic: false,
 };
 
@@ -55,6 +58,7 @@ const PATIENT: PartyLabels = {
   addParty: 'Add Patient',
   selectParty: 'Select Patient',
   partyLower: 'patient',
+  lineItem: 'Treatment',
   isClinic: true,
 };
 

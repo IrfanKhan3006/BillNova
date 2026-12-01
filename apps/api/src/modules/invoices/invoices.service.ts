@@ -635,6 +635,60 @@ export class InvoicesService {
     });
   }
 
+  /**
+   * Cancels a bill: it keeps its number (so the sequence stays auditable) but
+   * stops counting anywhere, because every sales query already excludes VOID.
+   *
+   * A bill with money against it is refused. Cancelling it would drop the sale
+   * while its payments stayed in the ledger, and the two reports would never
+   * agree again — a credit note is the instrument for that case.
+   */
+  async cancel(tenantId: string, id: string, reason: string) {
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { id, tenantId, deletedAt: null },
+    });
+
+    if (!invoice) {
+      throw new NotFoundException('Invoice not found.');
+    }
+
+    if (invoice.status === 'VOID') {
+      throw new BadRequestException('This bill is already cancelled.');
+    }
+
+    if (invoice.amountPaid > 0) {
+      throw new BadRequestException(
+        'This bill already has a payment against it. Raise a credit note instead of cancelling it.',
+      );
+    }
+
+    if (invoice.advanceConverted) {
+      throw new BadRequestException(
+        'This advance bill has already been converted into a final invoice. Cancel that invoice instead.',
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // A DRAFT never reached the customer's balance, so there is nothing to undo.
+      if (invoice.status !== 'DRAFT' && invoice.amountDue !== 0) {
+        await tx.customer.update({
+          where: { id: invoice.customerId },
+          data: { outstandingBalance: { decrement: invoice.amountDue } },
+        });
+      }
+
+      return tx.invoice.update({
+        where: { id },
+        data: {
+          status: 'VOID',
+          amountDue: 0,
+          cancelReason: reason.trim(),
+          cancelledAt: new Date(),
+        },
+      });
+    });
+  }
+
   async remove(tenantId: string, id: string) {
     const invoice = await this.prisma.invoice.findFirst({
       where: { id, tenantId, deletedAt: null },

@@ -22,7 +22,8 @@ import {
   CheckCircle,
   Menu,
   ArrowUpRight,
-  X
+  X,
+  Mail
 } from 'lucide-react';
 import { PLANS } from './lib/plans';
 import './landing-page/landing.css';
@@ -174,8 +175,9 @@ export default function Home() {
             <li><a href="#features">Features</a></li>
             <li><a href="#pricing">Pricing</a></li>
             <li><Link href="/mobile-app">Get App</Link></li>
-            <li><a href="#demo">Interactive Demo</a></li>
-            <li><a href="#dashboard">Dashboard Preview</a></li>
+            <li><a href="#how">How It Works</a></li>
+            <li><a href="#dashboard">Dashboard</a></li>
+            <li><a href="#testimonials">Reviews</a></li>
             <li><a href="#faq">FAQ</a></li>
           </ul>
 
@@ -488,6 +490,46 @@ export default function Home() {
         </div>
       </section>
 
+      {/* How It Works */}
+      <section className="how-section" id="how">
+        <div className="container">
+          <div className="section-header">
+            <h2>Get Started in 3 Easy Steps</h2>
+            <p>Start billing in minutes. No technical skills required.</p>
+          </div>
+
+          <div className="how-grid">
+            {[
+              {
+                n: '1',
+                title: 'Create Your Account',
+                body: 'Sign up free and set up your business profile, GSTIN and logo in one go.',
+              },
+              {
+                n: '2',
+                title: 'Create & Send Bills',
+                body: 'Generate professional invoices in seconds and share them on WhatsApp instantly.',
+              },
+              {
+                n: '3',
+                title: 'Track & Grow',
+                body: 'Monitor payments, outstanding balances and profit from one live dashboard.',
+              },
+            ].map((step) => (
+              <div className="glass-card how-card" key={step.n}>
+                <span className="how-step">{step.n}</span>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="how-cta">
+            <a href="#demo" className="btn btn-primary">Start Now</a>
+          </div>
+        </div>
+      </section>
+
       {/* Dashboard Preview Section */}
       <section className="dashboard-preview" id="dashboard">
         <div className="container">
@@ -654,6 +696,48 @@ export default function Home() {
       </section>
 
       {/* FAQ Accordion Section */}
+      {/* Testimonials */}
+      <section className="testimonials-section" id="testimonials">
+        <div className="container">
+          <div className="section-header">
+            <h2>Trusted by Growing Businesses</h2>
+            <p>Shops, clinics, salons and agencies run their day on BillCraft.</p>
+          </div>
+
+          <div className="testimonials-grid">
+            {[
+              {
+                quote: 'Billing used to take my evenings. Now a bill goes out on WhatsApp before the customer leaves the counter.',
+                name: 'Rahul Mehta',
+                role: 'Retail Store Owner',
+              },
+              {
+                quote: 'Patient records, treatment bills and payment follow-ups finally sit in one place instead of three registers.',
+                name: 'Dr. Priya Sharma',
+                role: 'Clinic Owner',
+              },
+              {
+                quote: 'The outstanding ledger alone paid for the year. I can see exactly who owes me and since when.',
+                name: 'Amit Verma',
+                role: 'Wholesale Distributor',
+              },
+            ].map((t) => (
+              <div className="glass-card testimonial-card" key={t.name}>
+                <div className="testimonial-stars" aria-hidden="true">★★★★★</div>
+                <p className="testimonial-quote">&ldquo;{t.quote}&rdquo;</p>
+                <div className="testimonial-person">
+                  <span className="testimonial-avatar">{t.name.replace('Dr. ', '').charAt(0)}</span>
+                  <div>
+                    <strong>{t.name}</strong>
+                    <span>{t.role}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       <section className="faq" id="faq">
         <div className="container">
           <div className="section-header">
@@ -722,47 +806,65 @@ export default function Home() {
       <footer>
         <div className="container">
           <div className="footer-grid">
+            {/* Brand + socials */}
             <div className="footer-logo-desc">
               <a href="#" className="logo">
                 <div className="logo-box">B</div>
                 <span className="logo-text">BillNova</span>
               </a>
-              <p>Next-generation ERP & invoicing software custom tailored for growing agencies, retail counters, and modern enterprises.</p>
+              <p>A modern billing solution to help you manage your business effortlessly.</p>
+              <div className="footer-socials">
+                <a href="#" aria-label="Facebook">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22 12a10 10 0 1 0-11.56 9.88v-6.99H7.9V12h2.54V9.8c0-2.5 1.49-3.89 3.77-3.89 1.1 0 2.24.2 2.24.2v2.46h-1.26c-1.24 0-1.63.77-1.63 1.56V12h2.78l-.45 2.89h-2.33v6.99A10 10 0 0 0 22 12Z"/></svg>
+                </a>
+                <a href="#" aria-label="LinkedIn">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM3 9h4v12H3V9Zm7 0h3.8v1.64h.05c.53-.95 1.83-1.95 3.76-1.95 4.02 0 4.76 2.5 4.76 5.76V21h-4v-5.66c0-1.35-.03-3.09-1.96-3.09-1.96 0-2.26 1.47-2.26 2.99V21h-4V9Z"/></svg>
+                </a>
+                <a href="#" aria-label="YouTube">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M23.5 7.2a3 3 0 0 0-2.1-2.1C19.5 4.6 12 4.6 12 4.6s-7.5 0-9.4.5A3 3 0 0 0 .5 7.2C0 9.1 0 12 0 12s0 2.9.5 4.8a3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1c.5-1.9.5-4.8.5-4.8s0-2.9-.5-4.8ZM9.6 15.6V8.4l6.2 3.6-6.2 3.6Z"/></svg>
+                </a>
+                <a href="#" aria-label="X">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.24 2.25h3.31l-7.23 8.26 8.5 11.24h-6.65l-5.21-6.82-5.97 6.82H1.68l7.73-8.84L1.25 2.25h6.82l4.71 6.23 5.46-6.23Zm-1.16 17.52h1.83L7.01 4.13H5.05l12.03 15.64Z"/></svg>
+                </a>
+              </div>
             </div>
+
             <div className="footer-column">
-              <h4>Product</h4>
+              <h4>Quick Links</h4>
               <ul>
+                <li><a href="#">Home</a></li>
                 <li><a href="#features">Features</a></li>
                 <li><a href="#pricing">Pricing</a></li>
-                <li><Link href="/mobile-app">Mobile App</Link></li>
-                <li><a href="#demo">Live Simulator</a></li>
-                <li><a href="#dashboard">ERP Dashboard</a></li>
-                <li><a href="#">API Documentation</a></li>
+                <li><a href="#faq">FAQ</a></li>
+                <li><Link href="/contact">Contact</Link></li>
               </ul>
             </div>
+
             <div className="footer-column">
               <h4>Support</h4>
               <ul>
                 <li><a href="#">Help Center</a></li>
-                <li><a href="#faq">FAQs</a></li>
-                <li><Link href="/contact">Contact Us</Link></li>
-                <li><a href="#">Security Audits</a></li>
-              </ul>
-            </div>
-            <div className="footer-column">
-              <h4>Legal</h4>
-              <ul>
+                <li><a href="#">Terms &amp; Conditions</a></li>
                 <li><a href="#">Privacy Policy</a></li>
-                <li><a href="#">Terms of Service</a></li>
-                <li><a href="#">GST Regulations</a></li>
                 <li><a href="#">Refund Policy</a></li>
               </ul>
+            </div>
+
+            {/* Get in Touch card */}
+            <div className="footer-contact-card">
+              <h4>Get in Touch</h4>
+              <a className="footer-mail" href="mailto:support@billcrafts.com">
+                <Mail /> support@billcrafts.com
+              </a>
+              <Link href="/register" className="btn btn-primary footer-trial-btn">
+                Start Your Free Trial <ArrowRight />
+              </Link>
             </div>
           </div>
 
           <div className="footer-bottom">
-            <p>&copy; 2026 BillNova ERP Technologies. All rights reserved.</p>
-            <p>Designed with ❤️ for modern businesses.</p>
+            <p>&copy; 2026 BillNova. All rights reserved.</p>
+            <p>Bills Made Simple &nbsp;|&nbsp; Powered by BillNova</p>
           </div>
         </div>
       </footer>

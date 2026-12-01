@@ -17,6 +17,8 @@ import {
   IsBoolean,
   IsArray,
   ValidateNested,
+  MinLength,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -53,6 +55,14 @@ export class CreateInvoiceItemDto {
   @IsOptional()
   @IsString()
   hsnCode?: string;
+}
+
+/** Why a bill was cancelled — kept on the record for whoever reads it later. */
+class CancelInvoiceDto {
+  @IsString()
+  @MinLength(3, { message: 'Write a short reason for cancelling this bill.' })
+  @MaxLength(500)
+  reason: string;
 }
 
 class CreateInvoiceDto {
@@ -293,8 +303,19 @@ export class InvoicesController {
   }
 
   @Roles(Role.ADMIN)
+  @Patch(':id/cancel')
+  @ApiOperation({ summary: 'Cancel a bill, keeping its number on record' })
+  async cancel(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: CancelInvoiceDto,
+  ) {
+    return this.invoicesService.cancel(user.tenantId, id, dto.reason);
+  }
+
+  @Roles(Role.ADMIN)
   @Delete(':id')
-  @ApiOperation({ summary: 'Delete or cancel an invoice' })
+  @ApiOperation({ summary: 'Delete an invoice' })
   async remove(@CurrentUser() user: any, @Param('id') id: string) {
     return this.invoicesService.remove(user.tenantId, id);
   }
