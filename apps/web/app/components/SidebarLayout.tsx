@@ -102,6 +102,7 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
     '/advance-bills',
     '/customers',
     '/products',
+    '/payments',
   ];
 
   // Only show modules enabled on the tenant's plan (Super Admin sees all)
