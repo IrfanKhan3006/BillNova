@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { partyLabels, patientSummary } from '../lib/labels';
 import { Printer, Star, Phone, MapPin, Mail } from 'lucide-react';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
@@ -28,7 +29,16 @@ interface PublicBill {
   amountPaid: number;
   amountDue: number;
   notes?: string | null;
-  customer: { name: string; phone?: string | null; address?: string | null; gstin?: string | null };
+  doctorName?: string | null;
+  diagnosis?: string | null;
+  customer: {
+    name: string;
+    phone?: string | null;
+    address?: string | null;
+    gstin?: string | null;
+    age?: number | null;
+    gender?: string | null;
+  };
   items: PublicBillItem[];
   tenant: {
     name: string;
@@ -39,6 +49,7 @@ interface PublicBill {
     logoUrl?: string | null;
     upiId?: string | null;
     googleReviewUrl?: string | null;
+    businessType?: string | null;
   };
 }
 
@@ -180,13 +191,24 @@ export default function PublicBillPage() {
             </div>
           </div>
 
-          {/* Customer */}
+          {/* Billed party — a clinic reads "Patient", everyone else "Billed to" */}
           <div className="border-b border-zinc-200 py-5">
-            <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Billed to</p>
+            <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">
+              {partyLabels(bill.tenant).isClinic ? 'Patient' : 'Billed to'}
+            </p>
             <p className="mt-1 font-bold">{bill.customer.name}</p>
+            {partyLabels(bill.tenant).isClinic && patientSummary(bill.customer) && (
+              <p className="text-xs text-zinc-600">{patientSummary(bill.customer)}</p>
+            )}
             {bill.customer.address && <p className="text-xs text-zinc-600">{bill.customer.address}</p>}
             {bill.customer.phone && <p className="text-xs text-zinc-600">Phone: {bill.customer.phone}</p>}
             {bill.customer.gstin && <p className="text-xs text-zinc-600">GSTIN: {bill.customer.gstin}</p>}
+            {bill.doctorName && (
+              <p className="mt-2 text-xs text-zinc-600">Consulting Doctor: <span className="font-semibold text-zinc-800">{bill.doctorName}</span></p>
+            )}
+            {bill.diagnosis && (
+              <p className="text-xs text-zinc-600">Diagnosis: <span className="font-semibold text-zinc-800">{bill.diagnosis}</span></p>
+            )}
           </div>
 
           {/* Items */}

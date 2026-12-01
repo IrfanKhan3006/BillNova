@@ -47,6 +47,8 @@ export class CustomersService {
         address: data.address,
         gstin: data.gstin,
         notes: data.notes,
+        age: data.age,
+        gender: data.gender,
         outstandingBalance: data.outstandingBalance ?? 0,
       },
     });
@@ -64,6 +66,8 @@ export class CustomersService {
         address: data.address,
         gstin: data.gstin,
         notes: data.notes,
+        age: data.age,
+        gender: data.gender,
         outstandingBalance: data.outstandingBalance,
       },
     });

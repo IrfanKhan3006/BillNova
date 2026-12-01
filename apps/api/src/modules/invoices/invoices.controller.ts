@@ -117,6 +117,15 @@ class CreateInvoiceDto {
   @IsString()
   ackDate?: string;
 
+  // Clinic details (only sent by tenants whose businessType is CLINIC)
+  @IsOptional()
+  @IsString()
+  doctorName?: string;
+
+  @IsOptional()
+  @IsString()
+  diagnosis?: string;
+
   // Consignee details
   @IsOptional()
   @IsString()

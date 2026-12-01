@@ -6,6 +6,7 @@ import SidebarLayout from '../components/SidebarLayout';
 import { api } from '../lib/api';
 import { FileText, Search, Printer, Receipt, CalendarRange, X, Download, Pencil } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
+import { partyLabels } from '../lib/labels';
 import { downloadCsv, csvDate, csvAmount } from '../lib/exportCsv';
 
 interface Invoice {
@@ -38,6 +39,7 @@ const inputClass =
 
 export default function InvoicesPage() {
   const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
   // USER role can only view and print bills.
   const isUser = user?.role === 'USER';
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -170,7 +172,7 @@ export default function InvoicesPage() {
                   <tr className="border-b border-zinc-200 dark:border-zinc-800 text-xs uppercase tracking-wider text-zinc-500">
                     <th className="py-3 pl-6">Invoice</th>
                     <th className="py-3">Date</th>
-                    <th className="py-3">Customer</th>
+                    <th className="py-3">{L.party}</th>
                     <th className="py-3">Status</th>
                     <th className="py-3 text-right">Amount</th>
                     <th className="py-3 text-right">Due</th>

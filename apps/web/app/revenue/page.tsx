@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import SidebarLayout from '../components/SidebarLayout';
 import FeatureGate from '../components/FeatureGate';
 import { api } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
+import { partyLabels } from '../lib/labels';
 import { toast } from '../store/uiStore';
 import { downloadCsv, csvAmount } from '../lib/exportCsv';
 import {
@@ -268,6 +270,8 @@ function CategoryBars({ data }: { data: any[] }) {
 }
 
 export default function RevenuePage() {
+  const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [startDate, setStartDate] = useState('');
@@ -475,7 +479,7 @@ export default function RevenuePage() {
                 <CategoryBars data={data.byCategory || []} />
 
                 <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
-                  <h3 className="text-sm font-bold text-white">Top customers</h3>
+                  <h3 className="text-sm font-bold text-white">Top {L.partyLower}s</h3>
                   <p className="text-xs text-zinc-500">
                     Ranked by revenue in the selected period.
                   </p>
@@ -488,7 +492,7 @@ export default function RevenuePage() {
                     <table className="mt-4 w-full text-xs">
                       <thead>
                         <tr className="border-b border-zinc-800 text-left text-[10px] uppercase tracking-wide text-zinc-500">
-                          <th className="pb-2 font-semibold">Customer</th>
+                          <th className="pb-2 font-semibold">{L.party}</th>
                           <th className="pb-2 font-semibold text-right">Bills</th>
                           <th className="pb-2 font-semibold text-right">Revenue</th>
                         </tr>

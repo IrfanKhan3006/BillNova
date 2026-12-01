@@ -21,6 +21,7 @@ const USER_PATHS = [
   '/advance-bills',
   '/customers',
   '/products',
+  '/payments',
 ];
 
 export default function AuthProvider({ children }: { children: React.ReactNode }) {

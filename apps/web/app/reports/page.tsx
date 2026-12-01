@@ -4,6 +4,8 @@ import React, { useEffect, useState } from 'react';
 import SidebarLayout from '../components/SidebarLayout';
 import FeatureGate from '../components/FeatureGate';
 import { api } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
+import { partyLabels } from '../lib/labels';
 import Link from 'next/link';
 import {
   BarChart3,
@@ -21,6 +23,8 @@ import {
 } from 'lucide-react';
 
 export default function ReportsPage() {
+  const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
   const [activeTab, setActiveTab] = useState<'sales' | 'purchases' | 'payments' | 'tax' | 'customers'>('sales');
   
   // Date Filters
@@ -103,7 +107,7 @@ export default function ReportsPage() {
               { id: 'purchases', name: 'Purchase Register', icon: FileText },
               { id: 'payments', name: 'Payments Register', icon: CreditCard },
               { id: 'tax', name: 'Tax Breakdowns', icon: Building2 },
-              { id: 'customers', name: 'Customer Balances', icon: Users },
+              { id: 'customers', name: `${L.party} Balances`, icon: Users },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -189,7 +193,7 @@ export default function ReportsPage() {
                     <thead>
                       <tr className="border-b border-zinc-800 text-zinc-400 text-xs font-bold uppercase bg-zinc-900/20">
                         <th className="p-4">Invoice No</th>
-                        <th className="p-4">Customer Name</th>
+                        <th className="p-4">{L.party} Name</th>
                         <th className="p-4">Billing Date</th>
                         <th className="p-4 text-right">Subtotal</th>
                         <th className="p-4 text-right">GST Collected</th>
@@ -315,7 +319,7 @@ export default function ReportsPage() {
                   <table className="w-full text-left text-sm border-collapse">
                     <thead>
                       <tr className="border-b border-zinc-800 text-zinc-400 text-xs font-bold uppercase bg-zinc-900/20">
-                        <th className="p-4">Customer Name</th>
+                        <th className="p-4">{L.party} Name</th>
                         <th className="p-4">Payment Date</th>
                         <th className="p-4">Payment Method</th>
                         <th className="p-4">Linked Invoice</th>
@@ -384,7 +388,7 @@ export default function ReportsPage() {
                   <table className="w-full text-left text-sm border-collapse">
                     <thead>
                       <tr className="border-b border-zinc-800 text-zinc-400 text-xs font-bold uppercase bg-zinc-900/20">
-                        <th className="p-4">Customer Name</th>
+                        <th className="p-4">{L.party} Name</th>
                         <th className="p-4">Phone / GSTIN</th>
                         <th className="p-4 text-center">Billed Invoices</th>
                         <th className="p-4 text-center">Pending Payments</th>

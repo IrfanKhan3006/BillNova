@@ -8,6 +8,7 @@ import { compressImage } from '../lib/imageUtils';
 import { useAuthStore } from '../store/authStore';
 import { parseNoteSections } from '../lib/noteSections';
 import { saveElementAsPdf } from '../lib/savePdf';
+import { partyLabels, patientSummary, GENDER_OPTIONS } from '../lib/labels';
 import {
   buildBillLink,
   buildWhatsAppLink,
@@ -133,6 +134,8 @@ export default function BillingPage() {
   const { user, updateUserTenant } = useAuthStore();
   const { planStatus, openUpgradeModal, fetchPlanStatus } = useSubscriptionStore();
   const isTravel = (user as any)?.tenant?.businessType === 'SERVICES_TRAVEL';
+  const L = partyLabels((user as any)?.tenant);
+  const isClinicBiz = L.isClinic;
   // USER role can only create and print bills.
   const isUser = user?.role === 'USER';
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -180,6 +183,8 @@ export default function BillingPage() {
 
   const [showExtraFields, setShowExtraFields] = useState(false);
   const [extraFields, setExtraFields] = useState({
+    doctorName: '',
+    diagnosis: '',
     irn: '',
     ackNo: '',
     ackDate: '',
@@ -537,6 +542,8 @@ export default function BillingPage() {
               irn: fullInvoice.irn || '',
               ackNo: fullInvoice.ackNo || '',
               ackDate: fullInvoice.ackDate || '',
+              doctorName: fullInvoice.doctorName || '',
+              diagnosis: fullInvoice.diagnosis || '',
               consigneeName: fullInvoice.consigneeName || '',
               consigneeAddress: fullInvoice.consigneeAddress || '',
               consigneeGstin: fullInvoice.consigneeGstin || '',
@@ -1013,6 +1020,8 @@ export default function BillingPage() {
       },
     ]);
     setExtraFields({
+      doctorName: '',
+      diagnosis: '',
       irn: '',
       ackNo: '',
       ackDate: '',
@@ -1652,8 +1661,11 @@ export default function BillingPage() {
               <div className="my-6 grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs border-b border-zinc-200 pb-6">
                 {/* Bill To */}
                 <div>
-                  <h4 className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Bill To (Buyer)</h4>
+                  <h4 className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">{L.billTo}</h4>
                   <p className="font-bold text-zinc-900 text-sm mt-1">{cust.name}</p>
+                  {isClinicBiz && patientSummary(cust) && (
+                    <p className="text-xs text-zinc-500 mt-0.5">{patientSummary(cust)}</p>
+                  )}
                   {cust.address && <p className="text-xs text-zinc-500 mt-0.5 whitespace-pre-line leading-relaxed">{cust.address}</p>}
                   {cust.phone && <p className="text-xs text-zinc-500 mt-0.5">Phone: {cust.phone}</p>}
                   {cust.gstin && (
@@ -1663,9 +1675,24 @@ export default function BillingPage() {
                   )}
                 </div>
 
-                {/* Ship To (Consignee) */}
+                {/* Ship To (Consignee) — a clinic shows the consultation instead */}
                 <div>
-                  {createdInvoice.consigneeName ? (
+                  {isClinicBiz ? (
+                    <>
+                      {createdInvoice.doctorName && (
+                        <>
+                          <h4 className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Consulting Doctor</h4>
+                          <p className="font-bold text-zinc-900 text-sm mt-1">{createdInvoice.doctorName}</p>
+                        </>
+                      )}
+                      {createdInvoice.diagnosis && (
+                        <>
+                          <h4 className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mt-3">Diagnosis</h4>
+                          <p className="text-xs text-zinc-600 mt-0.5 whitespace-pre-line leading-relaxed">{createdInvoice.diagnosis}</p>
+                        </>
+                      )}
+                    </>
+                  ) : createdInvoice.consigneeName ? (
                     <>
                       <h4 className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Ship To (Consignee)</h4>
                       <p className="font-bold text-zinc-900 text-sm mt-1">{createdInvoice.consigneeName}</p>
@@ -2146,14 +2173,14 @@ export default function BillingPage() {
               <div className="grid gap-6 sm:grid-cols-2">
                 <div>
                   <div className="flex justify-between items-center">
-                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Select Customer *</label>
+                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">{L.selectParty} *</label>
                     <button
                       type="button"
                       onClick={() => setShowCustomerModal(true)}
                       className="text-xs text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 font-bold flex items-center gap-1 transition"
                     >
                       <Plus className="h-3 w-3" />
-                      <span>Add Customer</span>
+                      <span>{L.addParty}</span>
                     </button>
                   </div>
                   <select
@@ -2184,6 +2211,32 @@ export default function BillingPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Consultation details — clinics only */}
+              {isClinicBiz && (
+                <div className="grid gap-4 sm:grid-cols-2 rounded-xl border border-sky-200 dark:border-sky-500/30 bg-sky-50/60 dark:bg-sky-500/5 p-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Consulting Doctor</label>
+                    <input
+                      type="text"
+                      value={extraFields.doctorName}
+                      onChange={(e) => setExtraFields({ ...extraFields, doctorName: e.target.value })}
+                      placeholder="e.g. Dr. A. Malawat"
+                      className="mt-2 block w-full rounded-lg border border-zinc-200 dark:border-zinc-805 bg-white dark:bg-zinc-950 px-3 py-2.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Diagnosis / Treatment</label>
+                    <input
+                      type="text"
+                      value={extraFields.diagnosis}
+                      onChange={(e) => setExtraFields({ ...extraFields, diagnosis: e.target.value })}
+                      placeholder="Printed on the bill under the patient's details"
+                      className="mt-2 block w-full rounded-lg border border-zinc-200 dark:border-zinc-805 bg-white dark:bg-zinc-950 px-3 py-2.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* GST Type Selector */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-100 dark:bg-zinc-950/70 border border-slate-200 dark:border-zinc-800 rounded-xl p-3.5 text-xs">
@@ -2225,7 +2278,7 @@ export default function BillingPage() {
                       {/* Select Product */}
                       <div className="sm:col-span-3">
                         <div className="flex justify-between items-center">
-                          <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">Select Product</label>
+                          <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">Particulars</label>
                           <button
                             type="button"
                             onClick={() => {
@@ -3303,7 +3356,7 @@ export default function BillingPage() {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Customer Name *</label>
+                <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">{L.party} Name *</label>
                 <input
                   type="text"
                   value={custForm.name}

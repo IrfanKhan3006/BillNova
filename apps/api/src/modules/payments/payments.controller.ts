@@ -55,7 +55,9 @@ class RecordPaymentDto {
 @ApiTags('Payments')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ADMIN)
+// Team users record payments too: the controller only lists and creates them,
+// so a USER cannot edit or remove anything here.
+@Roles(Role.ADMIN, Role.USER)
 @Controller('payments')
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}

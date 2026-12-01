@@ -25,6 +25,7 @@ import {
 import Link from 'next/link';
 import { toast } from '../store/uiStore';
 import { useAuthStore } from '../store/authStore';
+import { partyLabels } from '../lib/labels';
 import SalesPurchaseAnalytics from '../components/SalesPurchaseAnalytics';
 
 interface DashboardData {
@@ -88,6 +89,8 @@ interface TopItemsData {
 }
 
 function AdminDashboard() {
+  const { user } = useAuthStore();
+  const L = partyLabels(user?.tenant);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [topItems, setTopItems] = useState<TopItemsData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -486,7 +489,7 @@ function AdminDashboard() {
                     <thead className="sticky top-0 bg-slate-100 dark:bg-zinc-900/95 backdrop-blur z-10">
                       <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 text-[11px] uppercase font-bold">
                         <th className="py-2.5 px-2">Invoice #</th>
-                        <th className="py-2.5 px-2">Customer</th>
+                        <th className="py-2.5 px-2">{L.party}</th>
                         <th className="py-2.5 px-2">Total</th>
                         <th className="py-2.5 px-2">Advance</th>
                         <th className="py-2.5 px-2">Balance</th>
@@ -574,7 +577,7 @@ function AdminDashboard() {
                     <thead className="sticky top-0 bg-slate-100 dark:bg-zinc-900/95 backdrop-blur z-10">
                       <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 text-[11px] uppercase font-bold">
                         <th className="py-2.5 px-2">Invoice #</th>
-                        <th className="py-2.5 px-2">Customer</th>
+                        <th className="py-2.5 px-2">{L.party}</th>
                         <th className="py-2.5 px-2">Date</th>
                         <th className="py-2.5 px-2">Due Amount</th>
                         <th className="py-2.5 px-2">Status</th>

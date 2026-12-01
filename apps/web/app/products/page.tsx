@@ -49,7 +49,8 @@ export default function ProductsPage() {
     user?.tenant?.trackInventory !== false &&
     user?.tenant?.businessType !== 'SERVICES_TRAVEL' &&
     user?.tenant?.businessType !== 'SERVICES_GENERAL' &&
-    user?.tenant?.businessType !== 'SALOON';
+    user?.tenant?.businessType !== 'SALOON' &&
+    user?.tenant?.businessType !== 'CLINIC';
   
   const [search, setSearch] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('');
