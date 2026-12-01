@@ -103,7 +103,17 @@ export function buildWhatsAppMessage(input: WhatsAppMessageInput): string {
   }
 
   // Collapse the blank-line gaps left behind by dropped lines.
-  return message.replace(/\n{3,}/g, '\n\n').trim();
+  message = message.replace(/\n{3,}/g, '\n\n').trim();
+
+  // A business that saved its own template may have left {billLink} out, which
+  // sends the customer a message with no way to open the bill. The link is the
+  // whole point of the button — WhatsApp click-to-chat cannot attach the PDF —
+  // so add it back whenever the filled message does not already carry it.
+  if (values['{billLink}'] && !message.includes(values['{billLink}'])) {
+    message = `${message}\n\nView your Invoice: ${values['{billLink}']}`.trim();
+  }
+
+  return message;
 }
 
 /**

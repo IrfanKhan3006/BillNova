@@ -108,5 +108,15 @@ export function buildAppointmentMessage(input: AppointmentMessageInput): string 
     message = message.split(key).join(val);
   }
 
-  return message.replace(/\n{3,}/g, '\n\n').trim();
+  message = message.replace(/\n{3,}/g, '\n\n').trim();
+
+  // Same guard as the bill message: a business that saved its own template may
+  // have dropped {date}/{time}, leaving the customer a confirmation that never
+  // says when to turn up. Put the slot back whenever it is missing.
+  const { '{date}': date, '{time}': time } = values;
+  if (date && time && !(message.includes(date) && message.includes(time))) {
+    message = `${message}\n\nYour appointment is on ${date} at ${time}.`.trim();
+  }
+
+  return message;
 }
