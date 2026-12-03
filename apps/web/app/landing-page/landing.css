@@ -1132,6 +1132,13 @@
     font-size: 0.8rem;
 }
 
+.landing-page-root .footer-credit {
+    margin-top: 1.25rem;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 0.8rem;
+}
+
 /* -------------------------------------------------------------
    PDF OVERLAY MODAL (LIGHT THEME)
 ------------------------------------------------------------- */

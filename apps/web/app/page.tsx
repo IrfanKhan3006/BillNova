@@ -866,6 +866,10 @@ export default function Home() {
             <p>&copy; 2026 BillNova. All rights reserved.</p>
             <p>Bills Made Simple &nbsp;|&nbsp; Powered by BillNova</p>
           </div>
+
+          <div className="footer-credit">
+            <p>Powered by The Digital Dyno</p>
+          </div>
         </div>
       </footer>
 
