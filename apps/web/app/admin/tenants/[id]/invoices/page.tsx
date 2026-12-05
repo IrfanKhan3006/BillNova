@@ -76,7 +76,7 @@ export default function TenantInvoicesPage({ params }: PageProps) {
       style: 'currency',
       currency: 'INR',
       maximumFractionDigits: 0,
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   const filteredInvoices = invoices.filter((inv) =>

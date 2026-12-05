@@ -118,7 +118,7 @@ export default function AdminInvoiceDetailPage({ params }: PageProps) {
       style: 'currency',
       currency: 'INR',
       maximumFractionDigits: 2,
-    }).format(val);
+    }).format(Number(val) || 0);
 
   const updateItem = (index: number, field: keyof InvoiceItem, value: any) => {
     setItems((prev) =>

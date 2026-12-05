@@ -1,4 +1,8 @@
-import { computeDocumentTotals, roundMoney } from './document-number.util';
+import {
+  computeDocumentTotals,
+  roundMoney,
+  roundQuantity,
+} from './document-number.util';
 
 /**
  * Guards the money path. Before this suite existed there were no tests on
@@ -114,6 +118,51 @@ describe('computeDocumentTotals', () => {
     expect(t.totalAmount).toBe(200);
     expect(t.roundOff).toBe(0);
     expectBalanced(t);
+  });
+
+  describe('fractional quantities', () => {
+    // Quantities are DECIMAL(18,4): Product.unit offers KG and LTR, which an
+    // integer quantity made unusable. This previously rounded, so 1.5 kg was
+    // billed as 2 and 0.25 was rounded up to 1.
+    it('bills a fractional quantity without rounding it', () => {
+      const t = compute([{ name: 'Rice', qty: 1.5, price: 100, taxRate: 0 }]);
+
+      expect(t.items[0].qty).toBe(1.5);
+      expect(t.subTotal).toBe(150);
+      expectBalanced(t);
+    });
+
+    it('keeps a quantity below one instead of clamping it up', () => {
+      const t = compute([{ name: 'Oil', qty: 0.25, price: 400, taxRate: 0 }]);
+
+      expect(t.items[0].qty).toBe(0.25);
+      expect(t.subTotal).toBe(100);
+      expectBalanced(t);
+    });
+
+    it('taxes a fractional line correctly', () => {
+      const t = compute([{ name: 'Rice', qty: 2.5, price: 99.99, taxRate: 5 }]);
+
+      // 99.99 x 2.5 = 249.975 -> 249.98 taxable, 5% = 12.50
+      expect(t.subTotal).toBe(249.98);
+      expect(t.taxAmount).toBe(12.5);
+      expectBalanced(t);
+    });
+
+    it('rounds a quantity to the 4dp the column stores', () => {
+      expect(roundQuantity(0.12345)).toBe(0.1235);
+      expect(roundQuantity(1.5)).toBe(1.5);
+    });
+
+    it('falls back to 1 for a missing or non-positive quantity', () => {
+      expect(compute([{ name: 'A', price: 10, taxRate: 0 }]).items[0].qty).toBe(1);
+      expect(
+        compute([{ name: 'A', qty: 0, price: 10, taxRate: 0 }]).items[0].qty,
+      ).toBe(1);
+      expect(
+        compute([{ name: 'A', qty: -3, price: 10, taxRate: 0 }]).items[0].qty,
+      ).toBe(1);
+    });
   });
 
   it('returns zeroes for an empty document', () => {

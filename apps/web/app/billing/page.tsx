@@ -774,7 +774,7 @@ export default function BillingPage() {
           items: filteredItems.map((item) => ({
             productId: item.productId || undefined,
             name: item.name,
-            qty: parseInt(item.qty as string, 10) || 0,
+            qty: parseFloat(item.qty as string) || 0,
             price: parseFloat(item.price as string) || 0,
             taxRate: parseFloat(item.taxRate as string) || 0,
             hsnCode: item.hsnCode || undefined,
@@ -852,7 +852,7 @@ export default function BillingPage() {
         items: filteredItems.map((item) => ({
           productId: item.productId || undefined,
           name: item.name,
-          qty: parseInt(item.qty as string, 10) || 0,
+          qty: parseFloat(item.qty as string) || 0,
           price: parseFloat(item.price as string) || 0,
           taxRate: parseFloat(item.taxRate as string) || 0,
           hsnCode: item.hsnCode || undefined,
@@ -1146,7 +1146,7 @@ export default function BillingPage() {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   const renderTemplateModal = () => {
@@ -2000,7 +2000,7 @@ export default function BillingPage() {
                     const groups: Record<string, { taxable: number; taxRate: number; taxAmt: number }> = {};
                     createdInvoice.items.forEach((item: any) => {
                       const hsn = item.hsnCode || 'N/A';
-                      const qty = item.qty || 1;
+                      const qty = Number(item.qty) || 1;
                       const price = item.price || 0;
                       const discRate = item.discountRate || 0;
                       const taxable = (price * (1 - discRate / 100)) * qty;
@@ -2389,7 +2389,7 @@ export default function BillingPage() {
                           type="text"
                           value={item.qty}
                           onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, '');
+                            const val = e.target.value.replace(/[^0-9.]/g, '');
                             handleItemChange(idx, 'qty', val);
                           }}
                           className="mt-1.5 block w-full rounded-lg border border-zinc-200 dark:border-zinc-850 bg-white dark:bg-zinc-950 px-3 py-2 text-xs text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500 text-center"
@@ -3546,7 +3546,7 @@ export default function BillingPage() {
                       type="text"
                       value={prodForm.stock}
                       onChange={(e) => {
-                        const val = e.target.value.replace(/[^0-9]/g, '');
+                        const val = e.target.value.replace(/[^0-9.]/g, '');
                         setProdForm({ ...prodForm, stock: val as any });
                       }}
                       className="mt-1.5 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"

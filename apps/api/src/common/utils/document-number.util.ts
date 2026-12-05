@@ -114,6 +114,14 @@ export function roundMoney(value: number): number {
 }
 
 /**
+ * Rounds a quantity to 4dp, matching the DECIMAL(18,4) quantity columns, so a
+ * fractional unit such as 1.5 kg or 0.25 ltr survives unchanged.
+ */
+export function roundQuantity(value: number): number {
+  return Math.round((Number(value) + Number.EPSILON) * 10000) / 10000;
+}
+
+/**
  * Line maths, identical to the invoice/purchase services: a per-line discount
  * percentage comes off the rate first, tax applies to the discounted amount.
  * `directDiscount` is an extra document-level amount, carried into the
@@ -136,7 +144,14 @@ export function computeDocumentTotals(
     const price = Number(item.price ?? product?.[priceField] ?? 0);
     const taxRate = Number(item.taxRate ?? product?.taxRate ?? 0);
     const discountRate = Number(item.discountRate ?? 0);
-    const qty = Math.max(1, Math.round(Number(item.qty ?? 1)));
+    // Quantities are DECIMAL(18,4) and may be fractional: Product.unit offers
+    // KG and LTR, which an integer quantity made unusable. This used to be
+    // Math.max(1, Math.round(qty)), which silently billed 1.5 kg as 2 and
+    // rounded 0.25 up to 1. A missing or non-positive quantity still falls
+    // back to 1, as it always did.
+    const rawQty = Number(item.qty ?? 1);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0 ? roundQuantity(rawQty) : 1;
 
     const rateAfterDiscount = price * (1 - discountRate / 100);
     // Each line is rounded to paise before it is summed, so a stored line's

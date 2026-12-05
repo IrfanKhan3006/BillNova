@@ -82,7 +82,7 @@ export default function AdminDashboardPage() {
       style: 'currency',
       currency: 'INR',
       maximumFractionDigits: 0,
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   const statCards = [

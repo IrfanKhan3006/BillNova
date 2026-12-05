@@ -275,7 +275,7 @@ export default function CustomersPage() {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   return (

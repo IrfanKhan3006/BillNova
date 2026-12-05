@@ -364,7 +364,8 @@ export default function Home() {
                         className="sim-input item-qty"
                         placeholder="Qty"
                         value={item.qty}
-                        min="1"
+                        min="0"
+                        step="any"
                         style={{ textAlign: 'center' }}
                         onChange={(e) => handleItemChange(item.id, 'qty', e.target.value)}
                       />
