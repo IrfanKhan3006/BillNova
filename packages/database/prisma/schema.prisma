@@ -211,6 +211,7 @@ model Customer {
   phone              String?
   address            String?
   gstin              String?
+  stateCode          String? // GST state code; place of supply is derived from it
   notes              String? // free-text comment about this customer
   age                Int? // clinic businesses: patient age
   gender             String? // clinic businesses: "MALE" | "FEMALE" | "OTHER"
@@ -372,6 +373,22 @@ model Invoice {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
+  // ─── GST: document level ──────────────────────────────────────────────────
+  // GSTR-1 reports a supply by its place of supply and supply type, and
+  // whether it is intra- or inter-state decides CGST+SGST versus IGST. None of
+  // this is derivable from a single flat tax rate, which is all this schema
+  // carried before. See docs/ACCOUNTING_ROADMAP.md section 3 (F2).
+  //
+  // placeOfSupply: GST state code of the place of supply.
+  // supplyType:    "B2B" | "B2C_SMALL" | "B2C_LARGE" | "EXPORT" | "NIL_RATED" | "EXEMPT"
+  // isInterState:  derived once, from the tenant's state code versus the place
+  //                of supply, so no other layer re-decides it.
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
   tenant      Tenant            @relation(fields: [tenantId], references: [id])
   customer    Customer          @relation(fields: [customerId], references: [id])
   items       InvoiceItem[]
@@ -396,6 +413,22 @@ model InvoiceItem {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // A GST return needs the taxable value and each tax head split out per line,
+  // not one blended taxAmount. `taxRate` and `taxAmount` are kept as the
+  // rate-slab and the total of the heads below, so existing reads keep working.
+  // uqc is the Unit Quantity Code required by the HSN summary.
+  taxableValue Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  igstRate     Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  cessRate     Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount   Decimal @default(0) @db.Decimal(18, 2)
+  uqc          String?
 
   invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product Product? @relation(fields: [productId], references: [id])
@@ -495,6 +528,22 @@ model PurchaseInvoice {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
+  // ─── GST: document level ──────────────────────────────────────────────────
+  // GSTR-1 reports a supply by its place of supply and supply type, and
+  // whether it is intra- or inter-state decides CGST+SGST versus IGST. None of
+  // this is derivable from a single flat tax rate, which is all this schema
+  // carried before. See docs/ACCOUNTING_ROADMAP.md section 3 (F2).
+  //
+  // placeOfSupply: GST state code of the place of supply.
+  // supplyType:    "B2B" | "B2C_SMALL" | "B2C_LARGE" | "EXPORT" | "NIL_RATED" | "EXEMPT"
+  // isInterState:  derived once, from the tenant's state code versus the place
+  //                of supply, so no other layer re-decides it.
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
   tenant     Tenant                @relation(fields: [tenantId], references: [id])
   vendor     Vendor                @relation(fields: [vendorId], references: [id])
   items      PurchaseInvoiceItem[]
@@ -518,6 +567,22 @@ model PurchaseInvoiceItem {
   discountAmount    Decimal @default(0) @db.Decimal(18, 2)
   total             Decimal @default(0) @db.Decimal(18, 2)
   hsnCode           String?
+
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // A GST return needs the taxable value and each tax head split out per line,
+  // not one blended taxAmount. `taxRate` and `taxAmount` are kept as the
+  // rate-slab and the total of the heads below, so existing reads keep working.
+  // uqc is the Unit Quantity Code required by the HSN summary.
+  taxableValue Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  igstRate     Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  cessRate     Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount   Decimal @default(0) @db.Decimal(18, 2)
+  uqc          String?
 
   purchaseInvoice PurchaseInvoice @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Cascade)
   product         Product?        @relation(fields: [productId], references: [id])
