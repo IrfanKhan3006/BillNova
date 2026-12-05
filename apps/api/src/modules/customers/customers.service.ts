@@ -1,4 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { plain } from '@billnova/billing-engine';
+
 import { PrismaService } from '../../database/prisma.service';
 
 @Injectable()
@@ -142,7 +144,8 @@ export class CustomersService {
     await this.findOne(tenantId, id);
 
     // Fetch invoices and payments for customer
-    const [invoices, payments] = await Promise.all([
+    const [invoices, payments] = plain(
+      await Promise.all([
       this.prisma.invoice.findMany({
         where: { customerId: id, tenantId, deletedAt: null },
         orderBy: { date: 'asc' },
@@ -151,7 +154,8 @@ export class CustomersService {
         where: { customerId: id, tenantId, deletedAt: null },
         orderBy: { date: 'asc' },
       }),
-    ]);
+      ]),
+    );
 
     // Format events
     const events = [

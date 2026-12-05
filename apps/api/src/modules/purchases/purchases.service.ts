@@ -3,6 +3,8 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import { compare } from '@billnova/billing-engine';
+
 import {
   ComputedLine,
   computeDocumentTotals,
@@ -363,7 +365,7 @@ export class PurchasesService {
         }
 
         // Revert vendor outstanding balance
-        if (purchase.amountDue > 0) {
+        if (compare(purchase.amountDue, 0) > 0) {
           await tx.vendor.update({
             where: { id: purchase.vendorId },
             data: { outstandingBalance: { decrement: purchase.amountDue } },

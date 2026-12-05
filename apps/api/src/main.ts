@@ -1,5 +1,7 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+
+import { DecimalSerializerInterceptor } from './common/interceptors/decimal-serializer.interceptor';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import compression from 'compression';
 import { json, urlencoded } from 'express';
@@ -46,6 +48,11 @@ async function bootstrap() {
       forbidNonWhitelisted: false,
     }),
   );
+
+  // Money and quantities are DECIMAL in the database, so Prisma returns
+  // Decimal objects whose toJSON is a string. This keeps every amount in every
+  // response a JSON number, as clients have always received.
+  app.useGlobalInterceptors(new DecimalSerializerInterceptor());
 
   // Swagger
   const config = new DocumentBuilder()

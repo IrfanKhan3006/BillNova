@@ -1,3 +1,5 @@
+import { compare, sum } from '@billnova/billing-engine';
+
 import {
   Injectable,
   NotFoundException,
@@ -232,20 +234,20 @@ export class DebitNotesService {
           data: { outstandingBalance: { increment: note.totalAmount } },
         });
 
-        if (note.purchaseInvoiceId && note.appliedToInvoice > 0) {
+        if (note.purchaseInvoiceId && compare(note.appliedToInvoice, 0) > 0) {
           const purchase = await tx.purchaseInvoice.findUnique({
             where: { id: note.purchaseInvoiceId },
           });
 
           if (purchase) {
-            const amountDue = purchase.amountDue + note.appliedToInvoice;
+            const amountDue = sum(purchase.amountDue, note.appliedToInvoice);
             await tx.purchaseInvoice.update({
               where: { id: purchase.id },
               data: {
                 amountDue,
                 status:
-                  purchase.status === 'PAID' && amountDue > 0
-                    ? purchase.amountPaid > 0
+                  purchase.status === 'PAID' && compare(amountDue, 0) > 0
+                    ? compare(purchase.amountPaid, 0) > 0
                       ? 'PARTIALLY_PAID'
                       : 'RECEIVED'
                     : purchase.status,

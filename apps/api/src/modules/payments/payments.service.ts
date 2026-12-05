@@ -3,6 +3,13 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import {
+  atLeastZero,
+  compare,
+  subtract,
+  sum,
+} from '@billnova/billing-engine';
+
 import { PrismaService } from '../../database/prisma.service';
 
 import { InvoicesService } from '../invoices/invoices.service';
@@ -67,13 +74,15 @@ export class PaymentsService {
           throw new NotFoundException('Invoice not found.');
         }
 
-        const newAmountPaid = invoice.amountPaid + amount;
-        const newAmountDue = Math.max(0, invoice.totalAmount - newAmountPaid);
+        const newAmountPaid = sum(invoice.amountPaid, amount);
+        const newAmountDue = atLeastZero(
+          subtract(invoice.totalAmount, newAmountPaid),
+        );
         let newStatus: any = invoice.status;
 
-        if (newAmountDue <= 0) {
+        if (compare(newAmountDue, 0) <= 0) {
           newStatus = 'PAID';
-        } else if (newAmountPaid > 0) {
+        } else if (compare(newAmountPaid, 0) > 0) {
           newStatus = 'PARTIALLY_PAID';
         }
 
@@ -88,7 +97,11 @@ export class PaymentsService {
 
         // If this is an Advance Bill and the remaining due amount is now 100% fulfilled,
         // automatically generate a regular new Final Tax Invoice!
-        if (newAmountDue <= 0 && invoice.isAdvance && !invoice.advanceConverted) {
+        if (
+          compare(newAmountDue, 0) <= 0 &&
+          invoice.isAdvance &&
+          !invoice.advanceConverted
+        ) {
           convertedInvoice = await this.invoicesService.convertAdvanceInvoiceToFinalBill(
             tx,
             tenantId,

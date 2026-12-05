@@ -1,5 +1,16 @@
 import { Injectable } from '@nestjs/common';
+import { plain } from '@billnova/billing-engine';
+
 import { PrismaService } from '../../database/prisma.service';
+
+/*
+ * Amounts are DECIMAL in the database for exactness. This service only reads
+ * and sums already-rounded amounts for display, so each query is passed
+ * through `plain()` at the boundary and the aggregation below works on
+ * numbers. The authoritative financial statements -- Trial Balance, P&L,
+ * Balance Sheet -- are not built here: from Phase 1 they are derived from
+ * JournalLine in Decimal end to end. See docs/ACCOUNTING_ROADMAP.md.
+ */
 
 @Injectable()
 export class ReportsService {
@@ -22,11 +33,13 @@ export class ReportsService {
       }
     }
 
-    const invoices = await this.prisma.invoice.findMany({
-      where,
-      include: { customer: true },
-      orderBy: { date: 'desc' },
-    });
+    const invoices = plain(
+      await this.prisma.invoice.findMany({
+        where,
+        include: { customer: true },
+        orderBy: { date: 'desc' },
+      }),
+    );
 
     const summary = invoices.reduce(
       (acc, inv) => {
@@ -89,11 +102,13 @@ export class ReportsService {
       }
     }
 
-    const purchases = await this.prisma.purchaseInvoice.findMany({
-      where,
-      include: { vendor: true },
-      orderBy: { date: 'desc' },
-    });
+    const purchases = plain(
+      await this.prisma.purchaseInvoice.findMany({
+        where,
+        include: { vendor: true },
+        orderBy: { date: 'desc' },
+      }),
+    );
 
     const summary = purchases.reduce(
       (acc, p) => {
@@ -137,18 +152,20 @@ export class ReportsService {
   }
 
   async getCustomerReport(tenantId: string) {
-    const customers = await this.prisma.customer.findMany({
-      where: {
-        tenantId,
-        deletedAt: null,
-      },
-      include: {
-        invoices: {
-          where: { deletedAt: null, status: { notIn: ['DRAFT', 'VOID'] } },
+    const customers = plain(
+      await this.prisma.customer.findMany({
+        where: {
+          tenantId,
+          deletedAt: null,
         },
-      },
-      orderBy: { outstandingBalance: 'desc' },
-    });
+        include: {
+          invoices: {
+            where: { deletedAt: null, status: { notIn: ['DRAFT', 'VOID'] } },
+          },
+        },
+        orderBy: { outstandingBalance: 'desc' },
+      }),
+    );
 
     return customers.map((c) => {
       const unpaidInvoices = c.invoices.filter((inv) => inv.amountDue > 0);
@@ -185,11 +202,13 @@ export class ReportsService {
       }
     }
 
-    const payments = await this.prisma.payment.findMany({
-      where,
-      include: { customer: true, invoice: true },
-      orderBy: { date: 'desc' },
-    });
+    const payments = plain(
+      await this.prisma.payment.findMany({
+        where,
+        include: { customer: true, invoice: true },
+        orderBy: { date: 'desc' },
+      }),
+    );
 
     const summary = payments.reduce(
       (acc, pmt) => {
@@ -245,10 +264,12 @@ export class ReportsService {
       }
     }
 
-    const items = await this.prisma.invoiceItem.findMany({
-      where,
-      orderBy: { taxRate: 'asc' },
-    });
+    const items = plain(
+      await this.prisma.invoiceItem.findMany({
+        where,
+        orderBy: { taxRate: 'asc' },
+      }),
+    );
 
     // Group items by taxRate
     const groupMap = new Map<
@@ -332,7 +353,14 @@ export class ReportsService {
       date: { gte: from, lte: to },
     });
 
-    const [invoices, previousInvoices, payments, purchases, quotationCount, orderCount] =
+    const [
+      invoices,
+      previousInvoices,
+      payments,
+      purchases,
+      quotationCount,
+      orderCount,
+    ] = plain(
       await Promise.all([
         this.prisma.invoice.findMany({
           where: invoiceWhere(start, end),
@@ -393,7 +421,8 @@ export class ReportsService {
             date: { gte: start, lte: end },
           },
         }),
-      ]);
+      ]),
+    );
 
     const totalRevenue = invoices.reduce((sum, inv) => sum + revenueOf(inv), 0);
     const previousRevenue = previousInvoices.reduce(

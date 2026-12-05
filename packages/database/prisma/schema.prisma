@@ -32,7 +32,7 @@ model Tenant {
   subscriptionStatus String    @default("TRIAL") // "TRIAL", "ACTIVE", "EXPIRED", "SUSPENDED"
   planExpiresAt      DateTime?
   maxFreeInvoices    Int       @default(7)
-  planPrice          Float     @default(3000)
+  planPrice          Decimal   @default(3000) @db.Decimal(18, 2)
   upgradeRequested   Boolean   @default(false)
   maxUsers           Int       @default(2) // team (USER role) accounts allowed
   upgradeRequestedAt DateTime?
@@ -214,7 +214,7 @@ model Customer {
   notes              String? // free-text comment about this customer
   age                Int? // clinic businesses: patient age
   gender             String? // clinic businesses: "MALE" | "FEMALE" | "OTHER"
-  outstandingBalance Float     @default(0)
+  outstandingBalance Decimal   @default(0) @db.Decimal(18, 2)
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
   deletedAt          DateTime?
@@ -273,11 +273,11 @@ model Product {
   barcode       String?
   hsnCode       String?
   description   String?
-  salesPrice    Float     @default(0)
-  purchasePrice Float     @default(0)
-  taxRate       Float     @default(0) // Tax percentage (e.g. 18 for 18% GST)
+  salesPrice    Decimal   @default(0) @db.Decimal(18, 2)
+  purchasePrice Decimal   @default(0) @db.Decimal(18, 2)
+  taxRate       Decimal   @default(0) // Tax percentage (e.g. 18 for 18% GST) @db.Decimal(9, 4)
   unit          String    @default("PCS") // PCS, BOX, KG, LTR etc.
-  stock         Int       @default(0)
+  stock         Decimal   @default(0) @db.Decimal(18, 4)
   isService     Boolean   @default(false)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -315,17 +315,17 @@ model Invoice {
   dueDate        DateTime
   createdById    String? // User who created the bill (for per-user analytics)
   status         InvoiceStatus @default(DRAFT)
-  discountAmount Float         @default(0)
-  taxAmount      Float         @default(0)
-  subTotal       Float         @default(0)
+  discountAmount Decimal       @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal       @default(0) @db.Decimal(18, 2)
+  subTotal       Decimal       @default(0) @db.Decimal(18, 2)
   // Rupee-rounding difference, so that
   // totalAmount == subTotal + taxAmount + roundOff always holds and the
   // document can be posted as a balanced voucher. See
   // docs/ACCOUNTING_ROADMAP.md.
-  roundOff       Float         @default(0)
-  totalAmount    Float         @default(0)
-  amountPaid     Float         @default(0)
-  amountDue      Float         @default(0)
+  roundOff       Decimal       @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal       @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal       @default(0) @db.Decimal(18, 2)
+  amountDue      Decimal       @default(0) @db.Decimal(18, 2)
   notes          String?
   shareToken     String?       @unique // public bill link token (/bill?s=<token>)
 
@@ -388,13 +388,13 @@ model InvoiceItem {
   invoiceId      String
   productId      String?
   name           String
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
@@ -416,7 +416,7 @@ model Payment {
   tenantId    String
   customerId  String
   invoiceId   String?
-  amount      Float
+  amount      Decimal       @db.Decimal(18, 2)
   date        DateTime      @default(now())
   method      PaymentMethod @default(CASH)
   referenceNo String?
@@ -453,7 +453,7 @@ model Vendor {
   address            String?
   gstin              String?
   stateCode          String?
-  outstandingBalance Float     @default(0)
+  outstandingBalance Decimal   @default(0) @db.Decimal(18, 2)
   bankAccountName    String?
   bankAccountNumber  String?
   bankIfsc           String?
@@ -481,14 +481,14 @@ model PurchaseInvoice {
   createdById    String? // User who recorded the purchase
   dueDate        DateTime?
   status         PurchaseStatus @default(RECEIVED)
-  subTotal       Float          @default(0)
-  taxAmount      Float          @default(0)
-  discountAmount Float          @default(0)
+  subTotal       Decimal        @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal        @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal        @default(0) @db.Decimal(18, 2)
   // See Invoice.roundOff.
-  roundOff       Float          @default(0)
-  totalAmount    Float          @default(0)
-  amountPaid     Float          @default(0)
-  amountDue      Float          @default(0)
+  roundOff       Decimal        @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal        @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal        @default(0) @db.Decimal(18, 2)
+  amountDue      Decimal        @default(0) @db.Decimal(18, 2)
   notes          String?
 
   createdAt DateTime  @default(now())
@@ -510,13 +510,13 @@ model PurchaseInvoiceItem {
   purchaseInvoiceId String
   productId         String?
   name              String
-  qty               Int     @default(1)
-  price             Float   @default(0)
-  taxRate           Float   @default(0)
-  taxAmount         Float   @default(0)
-  discountRate      Float   @default(0)
-  discountAmount    Float   @default(0)
-  total             Float   @default(0)
+  qty               Decimal @default(1) @db.Decimal(18, 4)
+  price             Decimal @default(0) @db.Decimal(18, 2)
+  taxRate           Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount         Decimal @default(0) @db.Decimal(18, 2)
+  discountRate      Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount    Decimal @default(0) @db.Decimal(18, 2)
+  total             Decimal @default(0) @db.Decimal(18, 2)
   hsnCode           String?
 
   purchaseInvoice PurchaseInvoice @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Cascade)
@@ -530,7 +530,7 @@ model PurchasePayment {
   tenantId          String
   vendorId          String
   purchaseInvoiceId String?
-  amount            Float
+  amount            Decimal       @db.Decimal(18, 2)
   date              DateTime      @default(now())
   method            PaymentMethod @default(BANK_TRANSFER)
   referenceNo       String?
@@ -627,10 +627,10 @@ model Quotation {
   validUntil      DateTime?
   createdById     String?
   status          QuotationStatus @default(DRAFT)
-  subTotal        Float           @default(0)
-  taxAmount       Float           @default(0)
-  discountAmount  Float           @default(0)
-  totalAmount     Float           @default(0)
+  subTotal        Decimal         @default(0) @db.Decimal(18, 2)
+  taxAmount       Decimal         @default(0) @db.Decimal(18, 2)
+  discountAmount  Decimal         @default(0) @db.Decimal(18, 2)
+  totalAmount     Decimal         @default(0) @db.Decimal(18, 2)
   paymentTerms    String?
   deliveryTerms   String?
   notes           String?
@@ -661,13 +661,13 @@ model QuotationItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
@@ -686,10 +686,10 @@ model SalesOrder {
   expectedDeliveryDate DateTime?
   createdById          String?
   status               SalesOrderStatus @default(DRAFT)
-  subTotal             Float            @default(0)
-  taxAmount            Float            @default(0)
-  discountAmount       Float            @default(0)
-  totalAmount          Float            @default(0)
+  subTotal             Decimal          @default(0) @db.Decimal(18, 2)
+  taxAmount            Decimal          @default(0) @db.Decimal(18, 2)
+  discountAmount       Decimal          @default(0) @db.Decimal(18, 2)
+  totalAmount          Decimal          @default(0) @db.Decimal(18, 2)
   paymentTerms         String?
   deliveryTerms        String?
   notes                String?
@@ -727,14 +727,14 @@ model SalesOrderItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  deliveredQty   Int     @default(0)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  deliveredQty   Decimal @default(0) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
@@ -752,10 +752,10 @@ model PurchaseOrder {
   expectedDeliveryDate DateTime?
   createdById          String?
   status               PurchaseOrderStatus @default(DRAFT)
-  subTotal             Float               @default(0)
-  taxAmount            Float               @default(0)
-  discountAmount       Float               @default(0)
-  totalAmount          Float               @default(0)
+  subTotal             Decimal             @default(0) @db.Decimal(18, 2)
+  taxAmount            Decimal             @default(0) @db.Decimal(18, 2)
+  discountAmount       Decimal             @default(0) @db.Decimal(18, 2)
+  totalAmount          Decimal             @default(0) @db.Decimal(18, 2)
   paymentTerms         String?
   deliveryAddress      String?
   termsAndConditions   String?
@@ -790,14 +790,14 @@ model PurchaseOrderItem {
   productId       String?
   name            String
   description     String?
-  qty             Int     @default(1)
-  receivedQty     Int     @default(0)
-  price           Float   @default(0)
-  taxRate         Float   @default(0)
-  taxAmount       Float   @default(0)
-  discountRate    Float   @default(0)
-  discountAmount  Float   @default(0)
-  total           Float   @default(0)
+  qty             Decimal @default(1) @db.Decimal(18, 4)
+  receivedQty     Decimal @default(0) @db.Decimal(18, 4)
+  price           Decimal @default(0) @db.Decimal(18, 2)
+  taxRate         Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount       Decimal @default(0) @db.Decimal(18, 2)
+  discountRate    Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount  Decimal @default(0) @db.Decimal(18, 2)
+  total           Decimal @default(0) @db.Decimal(18, 2)
   hsnCode         String?
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
@@ -868,10 +868,10 @@ model CreditNote {
   reason           NoteReason       @default(SALES_RETURN)
   reasonNote       String?
 
-  subTotal       Float @default(0)
-  taxAmount      Float @default(0)
-  discountAmount Float @default(0)
-  totalAmount    Float @default(0)
+  subTotal       Decimal @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
   /**
    * GST print reference, snapshotted so it survives the bill being edited.
@@ -890,7 +890,7 @@ model CreditNote {
   /**
    * How much of this note was set against the linked bill's amount due.
    */
-  appliedToInvoice Float   @default(0)
+  appliedToInvoice Decimal @default(0) @db.Decimal(18, 2)
 
   notes      String?
   shareToken String? @unique
@@ -915,13 +915,13 @@ model CreditNoteItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   creditNote CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
@@ -945,10 +945,10 @@ model DebitNote {
   reason            NoteReason      @default(PURCHASE_RETURN)
   reasonNote        String?
 
-  subTotal       Float @default(0)
-  taxAmount      Float @default(0)
-  discountAmount Float @default(0)
-  totalAmount    Float @default(0)
+  subTotal       Decimal @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
   originalInvoiceNumber String?
   originalInvoiceDate   DateTime?
@@ -960,7 +960,7 @@ model DebitNote {
 
   stockApplied     Boolean @default(false)
   ledgerApplied    Boolean @default(false)
-  appliedToInvoice Float   @default(0)
+  appliedToInvoice Decimal @default(0) @db.Decimal(18, 2)
 
   notes      String?
   shareToken String? @unique
@@ -985,13 +985,13 @@ model DebitNoteItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   debitNote DebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
@@ -1018,10 +1018,10 @@ model DeliveryChallan {
    */
   challanType   String        @default("DELIVERY")
 
-  subTotal       Float @default(0)
-  taxAmount      Float @default(0)
-  discountAmount Float @default(0)
-  totalAmount    Float @default(0)
+  subTotal       Decimal @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
   // Dispatch details, mirroring the fields the invoice print already carries.
   vehicleNumber     String?
@@ -1065,13 +1065,13 @@ model DeliveryChallanItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   challan DeliveryChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)

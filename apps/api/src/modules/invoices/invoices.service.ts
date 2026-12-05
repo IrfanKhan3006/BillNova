@@ -6,6 +6,16 @@ import {
 import * as crypto from 'crypto';
 
 import {
+  atLeastZero,
+  compare,
+  isZero,
+  min,
+  money,
+  subtract,
+  sum,
+} from '@billnova/billing-engine';
+
+import {
   ComputedLine,
   computeDocumentTotals,
   loadProductMap,
@@ -315,17 +325,17 @@ export class InvoicesService {
           });
         }
       }
-      const initialPaid = Math.min(
+      const initialPaid = min(
         totalAmount,
-        Math.max(0, Number(data.amountPaid ?? data.advanceAmount ?? 0)),
+        atLeastZero(data.amountPaid ?? data.advanceAmount ?? 0),
       );
       const amountPaid = initialPaid;
-      const amountDue = Math.max(0, totalAmount - amountPaid);
+      const amountDue = atLeastZero(subtract(totalAmount, amountPaid));
 
       // Determine if advance bill
       const isAdvance = Boolean(
         data.isAdvance ||
-        (Number(data.advanceAmount ?? 0) > 0 && amountDue > 0)
+        (compare(data.advanceAmount ?? 0, 0) > 0 && compare(amountDue, 0) > 0)
       );
 
       // 2. Generate Invoice Number (Dedicated advancePrefix sequence or standard invoicePrefix)
@@ -351,9 +361,9 @@ export class InvoicesService {
       // Determine final invoice status
       let finalStatus = status || 'SENT';
       if (finalStatus !== 'DRAFT' && finalStatus !== 'VOID') {
-        if (amountDue === 0 && totalAmount > 0) {
+        if (isZero(amountDue) && compare(totalAmount, 0) > 0) {
           finalStatus = 'PAID';
-        } else if (amountPaid > 0) {
+        } else if (compare(amountPaid, 0) > 0) {
           finalStatus = 'PARTIALLY_PAID';
         } else {
           finalStatus = status || 'SENT';
@@ -434,7 +444,7 @@ export class InvoicesService {
       });
 
       // If advance payment was made at invoice creation, record initial Payment
-      if (amountPaid > 0 && !isDraft && !isVoid) {
+      if (compare(amountPaid, 0) > 0 && !isDraft && !isVoid) {
         const validMethods = ['CASH', 'BANK_TRANSFER', 'CARD', 'UPI', 'OTHER'];
         const method = validMethods.includes(data.paymentMethod)
           ? data.paymentMethod
@@ -451,7 +461,7 @@ export class InvoicesService {
             referenceNo: data.paymentReference || 'Advance at Billing',
             notes:
               data.paymentNotes ||
-              (amountDue === 0
+              (isZero(amountDue)
                 ? 'Full payment received at invoice creation'
                 : `Advance payment of ₹${amountPaid} received at invoice creation`),
           },
@@ -503,11 +513,11 @@ export class InvoicesService {
           'salesPrice',
         );
 
-        subTotal = totals.subTotal;
-        taxAmount = totals.taxAmount;
-        discountAmount = totals.discountAmount;
-        roundOff = totals.roundOff;
-        totalAmount = totals.totalAmount;
+        subTotal = money(totals.subTotal);
+        taxAmount = money(totals.taxAmount);
+        discountAmount = money(totals.discountAmount);
+        roundOff = money(totals.roundOff);
+        totalAmount = money(totals.totalAmount);
 
         const processedItems = totals.items.map((line) => ({
           invoiceId: id,
@@ -520,8 +530,8 @@ export class InvoicesService {
 
       // 2. If new advance installment is being added:
       if (newAdvanceAmount && Number(newAdvanceAmount) > 0) {
-        const addedAmount = Number(newAdvanceAmount);
-        amountPaid += addedAmount;
+        const addedAmount = money(newAdvanceAmount);
+        amountPaid = sum(amountPaid, addedAmount);
 
         const pCount = (oldInvoice.payments?.length || 0) + 1;
         const ordinal =
@@ -547,23 +557,27 @@ export class InvoicesService {
         });
       }
 
-      const amountDue = Math.max(0, totalAmount - amountPaid);
+      const amountDue = atLeastZero(subtract(totalAmount, amountPaid));
 
       // 3. Status determination
       if (status && status !== oldInvoice.status) {
         finalStatus = status;
       } else {
-        if (amountDue <= 0 && totalAmount > 0) {
+        if (compare(amountDue, 0) <= 0 && compare(totalAmount, 0) > 0) {
           finalStatus = 'PAID';
-        } else if (amountPaid > 0) {
+        } else if (compare(amountPaid, 0) > 0) {
           finalStatus = 'PARTIALLY_PAID';
         }
       }
 
       // 4. Update customer outstanding balance for the net difference
       const oldDue = oldInvoice.amountDue;
-      const netDueDifference = amountDue - oldDue;
-      if (netDueDifference !== 0 && finalStatus !== 'DRAFT' && finalStatus !== 'VOID') {
+      const netDueDifference = subtract(amountDue, oldDue);
+      if (
+        !isZero(netDueDifference) &&
+        finalStatus !== 'DRAFT' &&
+        finalStatus !== 'VOID'
+      ) {
         await tx.customer.update({
           where: { id: oldInvoice.customerId },
           data: { outstandingBalance: { increment: netDueDifference } },
@@ -594,7 +608,11 @@ export class InvoicesService {
 
       // 6. If this was an advance bill and it is now 100% settled, auto-generate Final Tax Bill!
       let convertedInvoice: any = null;
-      if (amountDue <= 0 && oldInvoice.isAdvance && !oldInvoice.advanceConverted) {
+      if (
+        compare(amountDue, 0) <= 0 &&
+        oldInvoice.isAdvance &&
+        !oldInvoice.advanceConverted
+      ) {
         convertedInvoice = await this.convertAdvanceInvoiceToFinalBill(
           tx,
           tenantId,
@@ -631,7 +649,7 @@ export class InvoicesService {
       throw new BadRequestException('This bill is already cancelled.');
     }
 
-    if (invoice.amountPaid > 0) {
+    if (compare(invoice.amountPaid, 0) > 0) {
       throw new BadRequestException(
         'This bill already has a payment against it. Raise a credit note instead of cancelling it.',
       );
@@ -645,7 +663,7 @@ export class InvoicesService {
 
     return this.prisma.$transaction(async (tx) => {
       // A DRAFT never reached the customer's balance, so there is nothing to undo.
-      if (invoice.status !== 'DRAFT' && invoice.amountDue !== 0) {
+      if (invoice.status !== 'DRAFT' && !isZero(invoice.amountDue)) {
         await tx.customer.update({
           where: { id: invoice.customerId },
           data: { outstandingBalance: { decrement: invoice.amountDue } },
@@ -732,7 +750,7 @@ export class InvoicesService {
 
       // Re-apply what remove() reverted
       const isActive = invoice.status !== 'DRAFT' && invoice.status !== 'VOID';
-      if (isActive && invoice.amountDue !== 0) {
+      if (isActive && !isZero(invoice.amountDue)) {
         await tx.customer.update({
           where: { id: invoice.customerId },
           data: { outstandingBalance: { increment: invoice.amountDue } },
