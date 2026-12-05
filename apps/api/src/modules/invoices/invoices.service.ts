@@ -5,8 +5,33 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 
+import {
+  ComputedLine,
+  computeDocumentTotals,
+  loadProductMap,
+} from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
 import { SubscriptionService } from '../subscription/subscription.service';
+
+/**
+ * Maps a computed line onto the `invoice_items` columns. `description` is
+ * dropped deliberately: the shared line shape carries it for the document
+ * types that store it, and InvoiceItem has no such column.
+ */
+function toInvoiceItemData(line: ComputedLine) {
+  return {
+    productId: line.productId,
+    name: line.name,
+    qty: line.qty,
+    price: line.price,
+    taxRate: line.taxRate,
+    taxAmount: line.taxAmount,
+    discountRate: line.discountRate,
+    discountAmount: line.discountAmount,
+    total: line.total,
+    hsnCode: line.hsnCode,
+  };
+}
 
 @Injectable()
 export class InvoicesService {
@@ -259,66 +284,37 @@ export class InvoicesService {
       }
 
       // 1. Calculations
-      let subTotal = 0;
-      let taxAmount = 0;
-      let discountAmount = directDiscount || 0;
+      // Shared with every other document type, so an invoice, the sales order
+      // it came from and a credit note against it all round identically.
+      const products = await loadProductMap(tx, tenantId, items);
+      const totals = computeDocumentTotals(
+        items,
+        (item) => products.get(String(item.productId || '')) || null,
+        directDiscount,
+        'salesPrice',
+      );
 
-      const processedItems: any[] = [];
+      const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
+        totals;
+      const processedItems = totals.items.map(toInvoiceItemData);
 
-      for (const item of items) {
-        const product = item.productId
-          ? await tx.product.findFirst({
-              where: { id: item.productId, tenantId, deletedAt: null },
-            })
-          : null;
+      // Deduct from stock only if inventory tracking is enabled for this
+      // business. `skipStockMovement` is set by the delivery-challan flow:
+      // the goods already left stock when the challan was dispatched, so
+      // billing them must not deduct the same quantity a second time.
+      if (tenant.trackInventory && !data.skipStockMovement) {
+        for (const line of totals.items) {
+          const product = line.productId
+            ? products.get(String(line.productId))
+            : null;
+          if (!product || product.isService) continue;
 
-        const price = item.price ?? product?.salesPrice ?? 0;
-        const taxRate = item.taxRate ?? product?.taxRate ?? 0;
-        const discountRate = item.discountRate ?? 0; // percent
-        const qty = item.qty ?? 1;
-
-        const rateAfterDiscount = price * (1 - discountRate / 100);
-        const itemSubTotal = rateAfterDiscount * qty;
-        const itemTaxAmount = itemSubTotal * (taxRate / 100);
-        const itemTotal = itemSubTotal + itemTaxAmount;
-        const itemDiscountAmount = price * (discountRate / 100) * qty;
-
-        subTotal += itemSubTotal;
-        taxAmount += itemTaxAmount;
-        discountAmount += itemDiscountAmount;
-
-        processedItems.push({
-          productId: item.productId || null,
-          name: item.name || product?.name || 'Item',
-          qty,
-          price,
-          taxRate,
-          taxAmount: itemTaxAmount,
-          discountRate,
-          discountAmount: itemDiscountAmount,
-          total: itemTotal,
-          hsnCode: item.hsnCode || product?.hsnCode || null,
-        });
-
-        // Deduct from stock only if inventory tracking is enabled for this
-        // business. `skipStockMovement` is set by the delivery-challan flow:
-        // the goods already left stock when the challan was dispatched, so
-        // billing them must not deduct the same quantity a second time.
-        if (
-          product &&
-          tenant.trackInventory &&
-          !product.isService &&
-          !data.skipStockMovement
-        ) {
           await tx.product.update({
             where: { id: product.id },
-            data: { stock: { decrement: qty } },
+            data: { stock: { decrement: line.qty } },
           });
         }
       }
-
-      // Round off grand total to nearest rupee (< 50 paise down, >= 50 paise up)
-      const totalAmount = Math.round(subTotal + taxAmount);
       const initialPaid = Math.min(
         totalAmount,
         Math.max(0, Number(data.amountPaid ?? data.advanceAmount ?? 0)),
@@ -394,6 +390,7 @@ export class InvoicesService {
           discountAmount,
           taxAmount,
           subTotal,
+          roundOff,
           totalAmount,
           amountPaid,
           amountDue,
@@ -491,55 +488,32 @@ export class InvoicesService {
       let subTotal = oldInvoice.subTotal;
       let taxAmount = oldInvoice.taxAmount;
       let discountAmount = oldInvoice.discountAmount;
+      let roundOff = oldInvoice.roundOff;
       let totalAmount = oldInvoice.totalAmount;
       let amountPaid = oldInvoice.amountPaid;
       let finalStatus = oldInvoice.status;
 
       // 1. If items are being updated:
       if (items && Array.isArray(items) && items.length > 0) {
-        subTotal = 0;
-        taxAmount = 0;
-        discountAmount = 0;
-        const processedItems: any[] = [];
+        const products = await loadProductMap(tx, tenantId, items);
+        const totals = computeDocumentTotals(
+          items,
+          (item) => products.get(String(item.productId || '')) || null,
+          data.discountAmount,
+          'salesPrice',
+        );
 
-        for (const item of items) {
-          const product = item.productId
-            ? await tx.product.findFirst({
-                where: { id: item.productId, tenantId, deletedAt: null },
-              })
-            : null;
+        subTotal = totals.subTotal;
+        taxAmount = totals.taxAmount;
+        discountAmount = totals.discountAmount;
+        roundOff = totals.roundOff;
+        totalAmount = totals.totalAmount;
 
-          const price = item.price ?? product?.salesPrice ?? 0;
-          const taxRate = item.taxRate ?? product?.taxRate ?? 0;
-          const discountRate = item.discountRate ?? 0;
-          const qty = item.qty ?? 1;
+        const processedItems = totals.items.map((line) => ({
+          invoiceId: id,
+          ...toInvoiceItemData(line),
+        }));
 
-          const rateAfterDiscount = price * (1 - discountRate / 100);
-          const itemSubTotal = rateAfterDiscount * qty;
-          const itemTaxAmount = itemSubTotal * (taxRate / 100);
-          const itemTotal = itemSubTotal + itemTaxAmount;
-          const itemDiscountAmount = price * (discountRate / 100) * qty;
-
-          subTotal += itemSubTotal;
-          taxAmount += itemTaxAmount;
-          discountAmount += itemDiscountAmount;
-
-          processedItems.push({
-            invoiceId: id,
-            productId: item.productId || null,
-            name: item.name || product?.name || 'Item',
-            qty,
-            price,
-            taxRate,
-            taxAmount: itemTaxAmount,
-            discountRate,
-            discountAmount: itemDiscountAmount,
-            total: itemTotal,
-            hsnCode: item.hsnCode || product?.hsnCode || null,
-          });
-        }
-
-        totalAmount = Math.round(subTotal + taxAmount);
         await tx.invoiceItem.deleteMany({ where: { invoiceId: id } });
         await tx.invoiceItem.createMany({ data: processedItems });
       }
@@ -603,6 +577,7 @@ export class InvoicesService {
           subTotal,
           taxAmount,
           discountAmount,
+          roundOff,
           totalAmount,
           amountPaid,
           amountDue,

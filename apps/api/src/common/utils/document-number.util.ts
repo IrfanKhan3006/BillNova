@@ -87,7 +87,30 @@ export interface ComputedTotals {
   subTotal: number;
   taxAmount: number;
   discountAmount: number;
+  /**
+   * Difference between the rupee-rounded grand total and the exact
+   * `subTotal + taxAmount`. Positive when rounded up, negative when rounded
+   * down, 0 when the exact total was already whole rupees.
+   *
+   * Always holds: `totalAmount === subTotal + taxAmount + roundOff`.
+   *
+   * Under double-entry bookkeeping this difference has nowhere to go unless it
+   * is recorded, so it is returned explicitly for the posting layer to book to
+   * a Round Off ledger. See docs/ACCOUNTING_ROADMAP.md.
+   */
+  roundOff: number;
   totalAmount: number;
+}
+
+/**
+ * Rounds a money value to paise (2dp), killing binary floating-point dust such
+ * as 118.00000000000001 before it reaches a stored column or a sum.
+ *
+ * Interim home: moves to `packages/billing-engine` as part of the Decimal
+ * migration (Phase 0), when amounts stop being `Float`.
+ */
+export function roundMoney(value: number): number {
+  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
 /**
@@ -116,9 +139,11 @@ export function computeDocumentTotals(
     const qty = Math.max(1, Math.round(Number(item.qty ?? 1)));
 
     const rateAfterDiscount = price * (1 - discountRate / 100);
-    const lineSubTotal = rateAfterDiscount * qty;
-    const lineTax = lineSubTotal * (taxRate / 100);
-    const lineDiscount = price * (discountRate / 100) * qty;
+    // Each line is rounded to paise before it is summed, so a stored line's
+    // `total` always equals what the document total was built from.
+    const lineSubTotal = roundMoney(rateAfterDiscount * qty);
+    const lineTax = roundMoney(lineSubTotal * (taxRate / 100));
+    const lineDiscount = roundMoney(price * (discountRate / 100) * qty);
 
     subTotal += lineSubTotal;
     taxAmount += lineTax;
@@ -134,18 +159,59 @@ export function computeDocumentTotals(
       taxAmount: lineTax,
       discountRate,
       discountAmount: lineDiscount,
-      total: lineSubTotal + lineTax,
+      total: roundMoney(lineSubTotal + lineTax),
       hsnCode: item.hsnCode || product?.hsnCode || null,
     });
   }
+
+  subTotal = roundMoney(subTotal);
+  taxAmount = roundMoney(taxAmount);
+  discountAmount = roundMoney(discountAmount);
+
+  // The grand total is rounded to the nearest rupee -- Indian invoicing
+  // convention, and previously done only in the invoice service, which is why
+  // a sales order converted to an invoice could shift by up to 50 paise. It
+  // now happens here, once, for every document type.
+  const exactTotal = roundMoney(subTotal + taxAmount);
+  const totalAmount = Math.round(exactTotal);
+  const roundOff = roundMoney(totalAmount - exactTotal);
 
   return {
     items: computed,
     subTotal,
     taxAmount,
     discountAmount,
-    totalAmount: subTotal + taxAmount,
+    roundOff,
+    totalAmount,
   };
+}
+
+/**
+ * Fetches every product referenced by a document's lines in one query, keyed
+ * by id, for `computeDocumentTotals`'s synchronous `resolveProduct` callback.
+ * Replaces the per-line `findFirst` the invoice and purchase services used to
+ * run inside their write transaction (one query per line, N+1).
+ */
+export async function loadProductMap(
+  tx: any,
+  tenantId: string,
+  items: any[],
+): Promise<Map<string, any>> {
+  const ids = Array.from(
+    new Set(
+      (items || [])
+        .map((item) => String(item?.productId || '').trim())
+        .filter((id) => id !== ''),
+    ),
+  );
+
+  if (ids.length === 0) return new Map<string, any>();
+
+  const products = await tx.product.findMany({
+    where: { id: { in: ids }, tenantId, deletedAt: null },
+  });
+
+  return new Map<string, any>(products.map((p: any) => [p.id, p]));
 }
 
 /**

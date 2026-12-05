@@ -318,6 +318,11 @@ model Invoice {
   discountAmount Float         @default(0)
   taxAmount      Float         @default(0)
   subTotal       Float         @default(0)
+  // Rupee-rounding difference, so that
+  // totalAmount == subTotal + taxAmount + roundOff always holds and the
+  // document can be posted as a balanced voucher. See
+  // docs/ACCOUNTING_ROADMAP.md.
+  roundOff       Float         @default(0)
   totalAmount    Float         @default(0)
   amountPaid     Float         @default(0)
   amountDue      Float         @default(0)
@@ -479,6 +484,8 @@ model PurchaseInvoice {
   subTotal       Float          @default(0)
   taxAmount      Float          @default(0)
   discountAmount Float          @default(0)
+  // See Invoice.roundOff.
+  roundOff       Float          @default(0)
   totalAmount    Float          @default(0)
   amountPaid     Float          @default(0)
   amountDue      Float          @default(0)

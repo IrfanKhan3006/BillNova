@@ -3,8 +3,32 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import {
+  ComputedLine,
+  computeDocumentTotals,
+  loadProductMap,
+} from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
 import { SubscriptionService } from '../subscription/subscription.service';
+
+/**
+ * Maps a computed line onto the `purchase_invoice_items` columns, which carry
+ * no `description`.
+ */
+function toPurchaseItemData(line: ComputedLine) {
+  return {
+    productId: line.productId,
+    name: line.name,
+    qty: line.qty,
+    price: line.price,
+    taxRate: line.taxRate,
+    taxAmount: line.taxAmount,
+    discountRate: line.discountRate,
+    discountAmount: line.discountAmount,
+    total: line.total,
+    hsnCode: line.hsnCode,
+  };
+}
 
 @Injectable()
 export class PurchasesService {
@@ -189,72 +213,48 @@ export class PurchasesService {
         data: { purchaseCounter: nextCounter },
       });
 
-      // 3. Calculate line items
-      let subTotal = 0;
-      let taxAmount = 0;
-      let discountAmount = directDiscount || 0;
-      const processedItems: any[] = [];
+      // 3. Calculate line items, on the same shared maths as every other
+      // document type -- including the rupee rounding the purchase side was
+      // previously missing, so a purchase invoice and a debit note against it
+      // now agree.
+      const products = await loadProductMap(tx, tenantId, items);
+      const totals = computeDocumentTotals(
+        items,
+        (item) => products.get(String(item.productId || '').trim()) || null,
+        directDiscount,
+        'purchasePrice',
+      );
 
-      for (const item of items) {
-        const validProductId =
-          item.productId && String(item.productId).trim() !== ''
-            ? String(item.productId).trim()
-            : null;
-        const product = validProductId
-          ? await tx.product.findFirst({
-              where: { id: validProductId, tenantId, deletedAt: null },
-            })
+      const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
+        totals;
+      const processedItems = totals.items.map(toPurchaseItemData);
+
+      // 4. Auto-restock inventory ONLY if business tracks inventory and product is not a service
+      for (const line of totals.items) {
+        const product = line.productId
+          ? products.get(String(line.productId))
           : null;
+        if (!product) continue;
 
-        const price = Number(item.price ?? product?.purchasePrice ?? 0);
-        const taxRate = Number(item.taxRate ?? product?.taxRate ?? 0);
-        const discountRate = Number(item.discountRate ?? 0);
-        const qty = Number(item.qty ?? 1);
-
-        const rateAfterDiscount = price * (1 - discountRate / 100);
-        const itemSubTotal = rateAfterDiscount * qty;
-        const itemTaxAmount = itemSubTotal * (taxRate / 100);
-        const itemTotal = itemSubTotal + itemTaxAmount;
-        const itemDiscountAmount = price * (discountRate / 100) * qty;
-
-        subTotal += itemSubTotal;
-        taxAmount += itemTaxAmount;
-        discountAmount += itemDiscountAmount;
-
-        processedItems.push({
-          productId: product ? product.id : null,
-          name: item.name || product?.name || 'Item',
-          qty: Math.max(1, Math.round(qty)),
-          price,
-          taxRate,
-          taxAmount: itemTaxAmount,
-          discountRate,
-          discountAmount: itemDiscountAmount,
-          total: itemTotal,
-          hsnCode: item.hsnCode || product?.hsnCode || null,
-        });
-
-        // 4. Auto-restock inventory ONLY if business tracks inventory and product is not a service
         const shouldRestock =
-          autoRestock && product && tenant.trackInventory && !product.isService;
+          autoRestock && tenant.trackInventory && !product.isService;
+
         if (shouldRestock) {
           await tx.product.update({
             where: { id: product.id },
             data: {
-              stock: { increment: Math.max(1, Math.round(qty)) },
-              ...(price > 0 ? { purchasePrice: price } : {}),
+              stock: { increment: line.qty },
+              ...(line.price > 0 ? { purchasePrice: line.price } : {}),
             },
           });
-        } else if (product && price > 0) {
+        } else if (line.price > 0) {
           // Still update reference purchase price for margins
           await tx.product.update({
             where: { id: product.id },
-            data: { purchasePrice: price },
+            data: { purchasePrice: line.price },
           });
         }
       }
-
-      const totalAmount = subTotal + taxAmount;
       const parsedInitialPaid = Math.min(Number(initialPaid || 0), totalAmount);
       const amountDue = totalAmount - parsedInitialPaid;
 
@@ -287,6 +287,7 @@ export class PurchasesService {
           subTotal,
           taxAmount,
           discountAmount,
+          roundOff,
           totalAmount,
           amountPaid: parsedInitialPaid,
           amountDue,
