@@ -272,7 +272,14 @@ async function main() {
   }
 
   const total = expected.size;
-  const mode = migrated.length === total ? 'POST' : notMigrated.length === total ? 'PRE' : 'MIXED';
+  // A column that does not exist yet is not evidence of a half-applied
+  // migration: roundOff arrives in its own earlier migration, so on an
+  // untouched database it is legitimately absent. Absent therefore counts as
+  // "not yet migrated" when deciding the state, and is only a hard failure
+  // once the migration claims to be complete.
+  const pending = notMigrated.length + missing.length;
+  const mode =
+    migrated.length === total ? 'POST' : pending === total ? 'PRE' : 'MIXED';
   report.mode = mode;
   report.checks.columnTypes = {
     total, migrated: migrated.length, notMigrated: notMigrated.length,
@@ -289,7 +296,11 @@ async function main() {
 
   if (missing.length) {
     for (const m of missing) say(`   MISSING ${m}`);
-    fail('columnTypes', `${missing.length} declared column(s) do not exist: ${missing.join(', ')}`);
+    if (mode === 'PRE') {
+      say('   (expected before the migrations are applied -- these columns are added by them)');
+    } else {
+      fail('columnTypes', `${missing.length} declared column(s) do not exist: ${missing.join(', ')}`);
+    }
   }
   if (wrongShape.length) {
     for (const w of wrongShape) say(`   WRONG   ${w}`);
@@ -359,13 +370,34 @@ async function main() {
   report.checks.invariant = {};
 
   for (const table of INVARIANT_TABLES) {
+    // roundOff arrives in its own migration (20261205120000), so on a database
+    // that has not had it applied the column is absent and every query below
+    // would fail with 42703. In that state the invariant to check is the
+    // pre-roundOff one -- totalAmount = subTotal + taxAmount -- and a
+    // violation there is the very defect roundOff was added to record.
+    const hasRoundOff =
+      (
+        await q(`
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = '${table}' AND column_name = 'roundOff'
+      `)
+      ).length > 0;
+
+    const roTerm = hasRoundOff ? ' + "roundOff"::numeric' : '';
+    const roSelect = hasRoundOff ? '"roundOff"::text AS ro,' : `'(absent)' AS ro,`;
+
+    if (!hasRoundOff) {
+      say(`   ${table}: roundOff column absent -- checking the pre-migration invariant instead`);
+    }
+
     const bad = await q(`
       SELECT id, "subTotal"::text AS sub, "taxAmount"::text AS tax,
-             "roundOff"::text AS ro, "totalAmount"::text AS tot,
-             ("totalAmount"::numeric - ("subTotal"::numeric + "taxAmount"::numeric + "roundOff"::numeric))::text AS diff
+             ${roSelect} "totalAmount"::text AS tot,
+             ("totalAmount"::numeric - ("subTotal"::numeric + "taxAmount"::numeric${roTerm}))::text AS diff
       FROM "${table}"
       WHERE "deletedAt" IS NULL
-        AND ABS("totalAmount"::numeric - ("subTotal"::numeric + "taxAmount"::numeric + "roundOff"::numeric)) > 0.004
+        AND ABS("totalAmount"::numeric - ("subTotal"::numeric + "taxAmount"::numeric${roTerm})) > 0.004
       ORDER BY id
     `);
     report.checks.invariant[table] = { violations: bad.length, rows: bad.map((b) => ({ id: b.id, diff: s(b.diff) })) };
