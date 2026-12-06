@@ -120,8 +120,8 @@ model Tenant {
   challans          DeliveryChallan[]
   warehouses        Warehouse[]
   stockMovements    StockMovement[]
-
-  numberSeries NumberSeries[]
+  numberSeries      NumberSeries[]
+  fiscalYears       FiscalYear[]
 
   @@map("tenants")
 }
@@ -1316,4 +1316,80 @@ model NumberSeries {
   @@unique([tenantId, documentType, fiscalYearId])
   @@index([tenantId])
   @@map("number_series")
+}
+
+/// An accounting period for one tenant. Indian fiscal years run 1 April to
+/// 31 March and are named by both calendar years they span ("2026-27").
+///
+/// Closing a year (`isClosed`) refuses writes to documents dated inside it;
+/// corrections are then made by reversal in an open period, or by a deliberate
+/// reopen. Dates are stored at midnight UTC and both ends are inclusive, so a
+/// year ending 31 March owns the whole of 31 March.
+model FiscalYear {
+  id        String   @id @default(uuid())
+  tenantId  String
+  name      String // "2026-27"
+  startDate DateTime // 1 April, midnight UTC
+  endDate   DateTime // 31 March, midnight UTC, inclusive
+
+  isClosed   Boolean   @default(false)
+  closedAt   DateTime?
+  closedById String? // the user who closed it; not a relation, see AuditLog
+  closeNote  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  // One fiscal year per start date per tenant. Postgres cannot express
+  // "no two periods overlap" as a constraint, so the resolver sorts by start
+  // date and takes the first match rather than depending on row order.
+  @@unique([tenantId, startDate])
+  @@unique([tenantId, name])
+  @@index([tenantId, startDate, endDate])
+  @@map("fiscal_years")
+}
+
+/// Append-only record of every write that passed through the Prisma client.
+///
+/// Written by a Prisma client extension (`apps/api/src/common/audit`), not by
+/// each module, so a new module is covered without remembering to log.
+/// There is deliberately NO update or delete path for this model anywhere in
+/// the codebase -- an audit trail that can be rewritten is not one.
+///
+/// `tenantId` and `userId` are plain columns, not relations, on purpose: the
+/// log must outlive the tenant or user it refers to, and a foreign key with a
+/// cascade would delete exactly the evidence of the deletion. They are also
+/// null for writes made outside a request (migrations, scripts, backfills).
+model AuditLog {
+  id String @id @default(uuid())
+
+  tenantId String?
+  userId   String?
+
+  action     String // "CREATE" | "UPDATE" | "DELETE" | "SOFT_DELETE" | "RESTORE"
+  entityType String // Prisma model name, e.g. "Invoice"
+  entityId   String? // null for createMany/updateMany/deleteMany, which report only a count
+
+  // Snapshots, as JSON. `before` is a best-effort read taken immediately before
+  // the write; `after` is what the write returned; `changes` lists only the
+  // fields whose value differs, which is what a reviewer actually reads.
+  before  Json?
+  after   Json?
+  changes Json?
+
+  // Request context, captured by an interceptor. All null outside a request.
+  requestId String?
+  method    String?
+  route     String?
+  ipAddress String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@map("audit_logs")
 }

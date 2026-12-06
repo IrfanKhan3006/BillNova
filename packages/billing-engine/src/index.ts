@@ -6,3 +6,4 @@ export * from './posting';
 export * from './statements';
 export * from './number-series';
 export * from './stock';
+export * from './fiscal-year';

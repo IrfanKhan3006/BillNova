@@ -21,6 +21,7 @@ import {
   loadProductMap,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
 
