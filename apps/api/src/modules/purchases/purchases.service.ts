@@ -11,6 +11,7 @@ import {
   loadProductMap,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
 
 /**
@@ -37,6 +38,7 @@ export class PurchasesService {
   constructor(
     private prisma: PrismaService,
     private subscriptionService: SubscriptionService,
+    private stock: StockService,
   ) {}
 
   // ─── Purchase Invoices ──────────────────────────────────────────────────────
@@ -231,26 +233,23 @@ export class PurchasesService {
         totals;
       const processedItems = totals.items.map(toPurchaseItemData);
 
-      // 4. Auto-restock inventory ONLY if business tracks inventory and product is not a service
+      // 4. The reference purchase price follows the bill whether or not stock
+      // moves, as it always did -- it is what margins are read against.
+      //
+      // The restock itself is now a StockMovement, written after the purchase
+      // invoice exists (step 5a) so the movement can name the document that
+      // caused it. The conditions are unchanged: only when `autoRestock` is
+      // asked for, the business tracks inventory, and the product is not a
+      // service (that last check lives in StockService).
+      const shouldRestock = Boolean(autoRestock) && Boolean(tenant.trackInventory);
+
       for (const line of totals.items) {
         const product = line.productId
           ? products.get(String(line.productId))
           : null;
         if (!product) continue;
 
-        const shouldRestock =
-          autoRestock && tenant.trackInventory && !product.isService;
-
-        if (shouldRestock) {
-          await tx.product.update({
-            where: { id: product.id },
-            data: {
-              stock: { increment: line.qty },
-              ...(line.price > 0 ? { purchasePrice: line.price } : {}),
-            },
-          });
-        } else if (line.price > 0) {
-          // Still update reference purchase price for margins
+        if (compare(line.price, 0) > 0) {
           await tx.product.update({
             where: { id: product.id },
             data: { purchasePrice: line.price },
@@ -304,6 +303,30 @@ export class PurchasesService {
         },
       });
 
+      // 5a. The goods arriving, on the stock ledger, attributed to this bill
+      // and to the exact line behind each movement. The cached
+      // `Product.stock` is brought along by StockService.
+      if (shouldRestock) {
+        await this.stock.recordMovements(tx, {
+          tenantId,
+          lines: purchaseInvoice.items.map((item: any) => ({
+            productId: item.productId,
+            qty: item.qty,
+            price: item.price,
+            sourceItemId: item.id,
+          })),
+          type: 'PURCHASE',
+          direction: 'IN',
+          sourceType: 'PURCHASE_INVOICE',
+          sourceId: purchaseInvoice.id,
+          date: purchaseDate,
+          narration: `Received on ${purchaseInvoice.purchaseNumber}`,
+          createdById,
+          trackInventory: true,
+          products,
+        });
+      }
+
       // 6. Record payment if initial payment was made
       if (parsedInitialPaid > 0) {
         await tx.purchasePayment.create({
@@ -345,24 +368,22 @@ export class PurchasesService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // Revert stock if it was received and tenant tracks inventory
+      // Revert stock if it was received. This is now a reversal on the stock
+      // ledger: each movement this bill made gets its opposite appended, and
+      // the cached `Product.stock` follows. Nothing is edited or deleted, so
+      // the history still shows that the goods came in and went back out.
+      //
+      // It also reverses exactly what was actually moved -- so a purchase
+      // saved with `autoRestock: false`, which never added stock, no longer
+      // has stock taken away when it is deleted.
       if (purchase.status !== 'DRAFT' && purchase.status !== 'CANCELLED') {
-        const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
-        if (tenant?.trackInventory) {
-          for (const item of purchase.items) {
-            if (item.productId) {
-              const prod = await tx.product.findUnique({
-                where: { id: item.productId },
-              });
-              if (prod && !prod.isService) {
-                await tx.product.update({
-                  where: { id: item.productId },
-                  data: { stock: { decrement: item.qty } },
-                });
-              }
-            }
-          }
-        }
+        await this.stock.reverseSource(
+          tx,
+          tenantId,
+          'PURCHASE_INVOICE',
+          purchase.id,
+          `Purchase ${purchase.purchaseNumber} deleted`,
+        );
 
         // Revert vendor outstanding balance
         if (compare(purchase.amountDue, 0) > 0) {

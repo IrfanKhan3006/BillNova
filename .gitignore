@@ -21,3 +21,6 @@ coverage
 .vercel
 .env*
 deploy/
+
+# Agent worktrees (transient, managed by the harness)
+.claude/worktrees/
