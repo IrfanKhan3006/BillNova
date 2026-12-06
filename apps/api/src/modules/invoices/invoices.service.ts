@@ -21,6 +21,7 @@ import {
   loadProductMap,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
 
 /**
@@ -48,6 +49,7 @@ export class InvoicesService {
   constructor(
     private prisma: PrismaService,
     private subscriptionService: SubscriptionService,
+    private stock: StockService,
   ) {}
 
   async list(
@@ -308,23 +310,19 @@ export class InvoicesService {
         totals;
       const processedItems = totals.items.map(toInvoiceItemData);
 
-      // Deduct from stock only if inventory tracking is enabled for this
-      // business. `skipStockMovement` is set by the delivery-challan flow:
-      // the goods already left stock when the challan was dispatched, so
-      // billing them must not deduct the same quantity a second time.
-      if (tenant.trackInventory && !data.skipStockMovement) {
-        for (const line of totals.items) {
-          const product = line.productId
-            ? products.get(String(line.productId))
-            : null;
-          if (!product || product.isService) continue;
+      // Stock leaves on the sale, but it is now recorded as an append-only
+      // StockMovement rather than only decremented on the product -- see
+      // StockService and roadmap F3. The movement is written after the
+      // invoice exists, further down, because every movement names the
+      // document that caused it and that needs the invoice's id.
+      //
+      // The conditions are unchanged: only if inventory tracking is enabled
+      // for this business, and `skipStockMovement` is set by the
+      // delivery-challan flow, where the goods already left stock when the
+      // challan was dispatched, so billing them must not deduct the same
+      // quantity a second time.
+      const movesStock = Boolean(tenant.trackInventory) && !data.skipStockMovement;
 
-          await tx.product.update({
-            where: { id: product.id },
-            data: { stock: { decrement: line.qty } },
-          });
-        }
-      }
       const initialPaid = min(
         totalAmount,
         atLeastZero(data.amountPaid ?? data.advanceAmount ?? 0),
@@ -442,6 +440,30 @@ export class InvoicesService {
           items: true,
         },
       });
+
+      // The goods leaving, recorded on the stock ledger and attributed to the
+      // bill that moved them. Lines come from the created items, so each
+      // movement carries the id of the exact invoice line behind it.
+      if (movesStock) {
+        await this.stock.recordMovements(tx, {
+          tenantId,
+          lines: invoice.items.map((item) => ({
+            productId: item.productId,
+            qty: item.qty,
+            price: item.price,
+            sourceItemId: item.id,
+          })),
+          type: 'SALE',
+          direction: 'OUT',
+          sourceType: 'INVOICE',
+          sourceId: invoice.id,
+          date: invoiceDate,
+          narration: `Sold on ${invoice.invoiceNumber}`,
+          createdById,
+          trackInventory: true,
+          products,
+        });
+      }
 
       // If advance payment was made at invoice creation, record initial Payment
       if (compare(amountPaid, 0) > 0 && !isDraft && !isVoid) {

@@ -118,6 +118,8 @@ model Tenant {
   creditNotes       CreditNote[]
   debitNotes        DebitNote[]
   challans          DeliveryChallan[]
+  warehouses        Warehouse[]
+  stockMovements    StockMovement[]
 
   @@map("tenants")
 }
@@ -294,6 +296,7 @@ model Product {
   creditNoteItems      CreditNoteItem[]
   debitNoteItems       DebitNoteItem[]
   challanItems         DeliveryChallanItem[]
+  stockMovements       StockMovement[]
 
   @@map("products")
 }
@@ -1161,4 +1164,112 @@ model EmailOtp {
   @@index([email, purpose])
   @@index([expiresAt])
   @@map("email_otps")
+}
+
+/// Phase 0 / F3: a place stock can sit. Minimal on purpose — warehouses,
+/// transfers and stock journals are Phase 3. What lands now is only the
+/// dimension a movement needs, so movements recorded from today stay usable
+/// once the feature arrives and nothing has to be backfilled.
+///
+/// A movement with no warehouse is "unlocated", which is every movement a
+/// single-location business will ever record.
+model Warehouse {
+  id        String  @id @default(uuid())
+  tenantId  String
+  name      String
+  code      String?
+  address   String?
+  /// The warehouse a document's lines land in when none is named.
+  isDefault Boolean @default(false)
+  isActive  Boolean @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant    Tenant          @relation(fields: [tenantId], references: [id])
+  movements StockMovement[]
+
+  @@unique([tenantId, name])
+  @@map("warehouses")
+}
+
+/// Phase 0 / F3: the stock ledger. Append-only — nothing ever updates or
+/// deletes a row. A mistake is corrected by appending its reverse, exactly as
+/// a posted journal entry is.
+///
+/// Why: `Product.stock` was a single mutable counter, written with
+/// `{ stock: { decrement: qty } }`. Overwriting the previous value destroys
+/// the history, and with it stock valuation, as-on-date stock, batch and
+/// expiry, warehouses, and any hope of tying inventory to the Balance Sheet.
+/// `Product.stock` survives as a *derived cache* — too much of the product
+/// reads it — but it is no longer the source of truth, and
+/// `StockService.recomputeOnHand` rebuilds it from these rows.
+///
+/// See docs/ACCOUNTING_ROADMAP.md section 3 (F3), and
+/// packages/billing-engine/src/stock.ts for the derivations.
+model StockMovement {
+  id       String @id @default(uuid())
+  tenantId String
+
+  productId   String
+  warehouseId String?
+
+  /// Signed, in the product's own unit: positive brings stock in, negative
+  /// takes it out. Signed rather than quantity-plus-direction so that on-hand
+  /// is `sum(quantity)` and no second column can contradict it.
+  quantity Decimal @db.Decimal(18, 4)
+  /// Per-unit value of this movement — cost on the way in, selling price on
+  /// the way out — kept for FIFO or weighted-average valuation in Phase 3.
+  /// Never negative, whatever the sign of the quantity.
+  rate     Decimal @default(0) @db.Decimal(18, 2)
+
+  /// Why the movement happened, not which way it went:
+  /// "OPENING" | "PURCHASE" | "SALE" | "DELIVERY" | "SALES_RETURN" |
+  /// "PURCHASE_RETURN" | "REVERSAL" | "ADJUSTMENT" | "TRANSFER_IN" |
+  /// "TRANSFER_OUT". A string, as `supplyType` and the status fields are, so
+  /// that a new reason does not need a migration.
+  type String
+
+  /// Attribution, and it is not optional: every movement names the document
+  /// that caused it, so any stock figure leads back to its paperwork, and a
+  /// document's effect on stock can be found, reversed, or checked for having
+  /// already been applied — which is what the `skipStockMovement` flag on the
+  /// challan-to-invoice path currently has to be told out of band.
+  ///
+  /// sourceType: "INVOICE" | "PURCHASE_INVOICE" | "DELIVERY_CHALLAN" |
+  /// "CREDIT_NOTE" | "DEBIT_NOTE" | "STOCK_ADJUSTMENT" | "OPENING_BALANCE".
+  /// No foreign key, because the one column points at several tables; the
+  /// services only ever write an id they have just read or created.
+  sourceType String
+  sourceId   String
+  /// The line this came from, where the source document has line items, so a
+  /// movement can be traced to a single row of a bill.
+  sourceItemId String?
+
+  /// Optional inventory dimensions. Nothing writes them yet; they exist now
+  /// so Phase 3 does not have to rewrite the table.
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
+
+  /// When the goods physically moved — the document's date, which is not
+  /// always when the row was written. As-on-date stock reads this.
+  date      DateTime @default(now())
+  narration String?
+
+  createdById String?
+  /// No `updatedAt` and no `deletedAt`: this table is append-only by design.
+  createdAt   DateTime @default(now())
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  product   Product    @relation(fields: [productId], references: [id])
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id])
+
+  /// On-hand for one product, and the per-tenant stock report.
+  @@index([tenantId, productId, date])
+  /// "What did this document do to stock?", and the idempotency check.
+  @@index([tenantId, sourceType, sourceId])
+  @@index([tenantId, warehouseId, productId])
+  @@map("stock_movements")
 }
