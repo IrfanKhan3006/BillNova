@@ -119,6 +119,8 @@ model Tenant {
   debitNotes        DebitNote[]
   challans          DeliveryChallan[]
 
+  numberSeries NumberSeries[]
+
   @@map("tenants")
 }
 
@@ -1161,4 +1163,46 @@ model EmailOtp {
   @@index([email, purpose])
   @@index([expiresAt])
   @@map("email_otps")
+}
+
+/// Per-tenant document numbering.
+///
+/// Replaces the nine prefix/counter column pairs on Tenant, which did not
+/// scale to the voucher types Phase 1 adds, hardcoded a 5-digit pad and a "-"
+/// separator, and had no fiscal-year reset -- an Indian business normally
+/// restarts its invoice series each April.
+///
+/// The old columns are deliberately NOT removed: live tenants still number
+/// from them, and the allocator falls back to them for any tenant without a
+/// series row. They can go once every tenant has been seeded.
+///
+/// `nextNumber` is allocated with a single atomic UPDATE ... RETURNING rather
+/// than the previous read-count-then-write loop, which could hand the same
+/// number to two concurrent requests.
+model NumberSeries {
+  id            String  @id @default(uuid())
+  tenantId      String
+  /// "INVOICE" | "ADVANCE" | "PURCHASE" | "QUOTATION" | "SALES_ORDER" |
+  /// "PURCHASE_ORDER" | "CREDIT_NOTE" | "DEBIT_NOTE" | "CHALLAN" | "JOURNAL" |
+  /// "CONTRA" | "RECEIPT" | "PAYMENT"
+  documentType  String
+  prefix        String
+  separator     String  @default("-")
+  padding       Int     @default(5)
+  nextNumber    Int     @default(1)
+  /// Null means one continuous series. Set to restart numbering each fiscal
+  /// year; the id is kept loose rather than a relation so this model does not
+  /// depend on FiscalYear landing first.
+  fiscalYearId  String?
+  resetAnnually Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, documentType, fiscalYearId])
+  @@index([tenantId])
+  @@map("number_series")
 }
