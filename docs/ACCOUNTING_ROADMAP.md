@@ -30,6 +30,34 @@ A solo engineer delivering the full document is a **15–18 month program** (siz
 
 ---
 
+## 0b. Verification audit, 2026-12-06
+
+Everything below was checked against the code, not against earlier claims in this document.
+
+**Verified sound:**
+
+| Check | Result |
+|---|---|
+| Migration drift (schema vs migration SQL) | **No drift.** 125 Decimal columns, exact match both directions; every one carries an explicit `@db` type |
+| Non-Decimal additions covered by a migration | All 15 present (`stateCode`, `roundOff`, GST document fields, `uqc`) |
+| Any `Float` left in the schema | None |
+| Any `Int` quantity left | None — `qty`, `stock`, `deliveredQty`, `receivedQty` all `Decimal(18,4)` |
+| API compiles and builds | `tsc` clean, `nest build` exit 0 |
+| Web compiles | `tsc` clean |
+| Tests | 82 passing (25 API + 57 billing-engine) |
+| Posting engine purity | No Prisma, no I/O; only `@prisma/client` mention is a comment |
+| Balance enforcement | Exact `Decimal` equality, no epsilon — confirmed by adversarial test, and lines round to paise at construction so in-memory matches stored |
+
+**Material gap found — the posting engine is not a working feature:**
+
+There are **zero Prisma models** for `Ledger`, `LedgerGroup`, `Voucher`, `JournalEntry`, `JournalLine` or `PostingRule`, and `postDocument` is **never called** anywhere in the API. The API imports only the money helpers from the engine. So the engine can compute a balanced journal entry in memory and prove it balances, but it cannot persist one, and no document posts to it.
+
+This is the correct state for end of Phase 0 — the fixture was deliberately built before any database wiring (risk R1) — but it must not be mistaken for Phase 1 being underway. Persisting the ledger is the first task of Phase 1, and it is blocked on the chart-of-accounts decisions below, because question 1 changes those very models.
+
+**Phases 1–4: not started.** No `Expense`, `CostCentre`, `Budget`, `Employee`, `Currency`, GST return, e-invoice, banking or payroll code exists. Nothing in this document should be read as suggesting otherwise.
+
+**Not yet verified:** nothing has been applied to production. The three migrations are unapplied and the `roundOff` backfill is unrun, so every figure above is from static checks and local tests, never from live data.
+
 ## 1. Correcting the gap table
 
 The doc's status column was derived "based on screenshot" and is wrong in five places. Verified against the schema and modules:
