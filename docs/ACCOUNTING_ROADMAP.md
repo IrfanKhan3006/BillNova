@@ -198,17 +198,28 @@ Typecheck clean. Test suite: 20 passed, 3 failed — the 3 failures are pre-exis
 
 | Item | Status |
 |---|---|
-| F1 Decimal migration | **Done** — 109 columns, 22 tables (`a32173ea`) |
-| Fractional quantities | **Done** — end to end, web and API (`9b0ed197`) |
-| F2 Tax breakup model | **Done** — schema + migration (`8c3f3749`) |
-| Golden-ledger fixture | **Done** — 57 tests, exact statements (`7025a31a`) |
-| Posting engine core | **Done** — pure, data-driven, exact balance (`7025a31a`) |
-| Migration verification + runbook | **Done** — read-only script, 109 columns |
-| F3 `StockMovement` | Not started |
-| F4 `FiscalYear` + period lock + `AuditLog` | Not started |
-| `NumberSeries` | Not started |
-| F2 backfill of the split on existing documents | Blocked on tenant/customer state codes |
-| Migrations applied to production | **Not applied** — needs a verified backup |
+| F1 Decimal migration | **Done** — 107 columns, 22 tables, applied locally and verified |
+| Fractional quantities | **Done** — end to end, web and API |
+| F2 Tax breakup model | **Schema done**, applied locally. Split not yet computed on write; backfill pending state codes |
+| Golden-ledger fixture | **Done** — exact Trial Balance, P&L, Balance Sheet |
+| Posting engine core | **Done but UNWIRED** — pure, tested; no Prisma models, `postDocument` never called |
+| Migration verification + runbook | **Done** — two bugs found and fixed by running it |
+| F3 `StockMovement` + `Warehouse` | **Partial** — schema, migration, service, 34 tests; wired into invoices and purchases, **challan path NOT converted** (agent cut off) |
+| F4 `FiscalYear` + period lock | **Partial** — schema, migration, service, 18 tests; lock wired into invoices only, **not purchases or the other eight document types** |
+| F4 `AuditLog` | **Done** — Prisma client extension, so coverage is automatic |
+| `NumberSeries` | **Schema + formatter only** — 13 tests; **no allocator service, nothing uses it**; tenant prefix/counter columns still in use |
+| Test suite | Green: 9/9 API suites (59 tests), 6/6 engine suites (121 tests) |
+| Local database | All 7 + 3 migrations applied; 5 new tables created; Decimal verification PASS (POST) |
+| Production | **Untouched.** 10 migrations unapplied, 4 defective invoices unfixed |
+
+### What is actually left in Phase 0
+
+1. **Convert the challan stock path** to the ledger (F3 stopped here).
+2. **Wire the period lock** into purchases, credit notes, debit notes, challans, quotations and orders — currently invoices only.
+3. **Build the NumberSeries allocator**: the atomic `UPDATE ... RETURNING`, a seeder for the 17 existing tenants, and switch `generateDocumentNumber` over to it. Until then the schema is inert.
+4. **Compute the GST split on write** — `cgstAmount`/`sgstAmount`/`igstAmount` are columns that nothing populates yet, and `isInterState` is never derived.
+5. **Review both agents' code line by line.** Both were cut off by a rate limit and neither has had a proper review; they are verified only to the extent that they compile and their own tests pass.
+6. **Reconcile `deploy/web-new`** with git before any production deploy (risk R7).
 
 No user-visible features. Everything behind flags.
 
