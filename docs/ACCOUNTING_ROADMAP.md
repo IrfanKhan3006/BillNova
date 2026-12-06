@@ -166,10 +166,29 @@ Typecheck clean. Test suite: 20 passed, 3 failed — the 3 failures are pre-exis
 
 **Done when** `totalAmount == subTotal + taxAmount + roundOff` holds for all live invoices, asserted by the script's verification pass.
 
-### Phase 0 — Foundations · ~3–4 weeks
-Decimal migration (F1); tax breakup model (F2); `StockMovement` (F3); `FiscalYear` + period lock + `AuditLog` (F4); fractional `qty`; `NumberSeries` table replacing the prefix/counter pairs on `Tenant`; engine skeleton with posting map; **golden-ledger test fixture**.
+### Phase 0 — Foundations · ~3–4 weeks · **IN PROGRESS**
+
+| Item | Status |
+|---|---|
+| F1 Decimal migration | **Done** — 109 columns, 22 tables (`a32173ea`) |
+| Fractional quantities | **Done** — end to end, web and API (`9b0ed197`) |
+| F2 Tax breakup model | **Done** — schema + migration (`8c3f3749`) |
+| Golden-ledger fixture | **Done** — 57 tests, exact statements (`7025a31a`) |
+| Posting engine core | **Done** — pure, data-driven, exact balance (`7025a31a`) |
+| Migration verification + runbook | **Done** — read-only script, 109 columns |
+| F3 `StockMovement` | Not started |
+| F4 `FiscalYear` + period lock + `AuditLog` | Not started |
+| `NumberSeries` | Not started |
+| F2 backfill of the split on existing documents | Blocked on tenant/customer state codes |
+| Migrations applied to production | **Not applied** — needs a verified backup |
+
 No user-visible features. Everything behind flags.
-**Done when** a scripted fixture of documents produces an exactly-asserted Trial Balance, P&L and Balance Sheet; and a dry-run report shows pre- and post-migration totals identical per tenant for all 17 tenants.
+
+**Done when** a scripted fixture of documents produces an exactly-asserted Trial Balance, P&L and Balance Sheet (achieved); and a dry-run report shows pre- and post-migration totals identical per tenant for all 17 tenants (script written, not yet run against production).
+
+**Open decision blocking Phase 1:** the Chart of Accounts in `packages/billing-engine/src/chart-of-accounts.ts` is engineer-written and not CA-reviewed. Two questions change the Phase 0 schema, so they must be answered before Phase 1 code depends on them:
+1. Debtors and creditors as control ledgers with a party dimension (current choice), or a ledger per party as TallyPrime does.
+2. Input CGST/SGST/IGST under Current Assets (current choice), or under Duties & Taxes alongside the output taxes as Tally does. This changes the asset/liability split on the Balance Sheet, though not the net or the profit.
 
 ### Phase 1 — Core accounting · ~10–14 weeks
 Seeded default Indian Chart of Accounts; Ledger Groups and Accounts; engine wired into Invoice, Purchase, Payment, CreditNote, DebitNote; Journal, Contra, Receipt and Payment vouchers; Day Book; General Ledger; Trial Balance; P&L; Balance Sheet; backfill and opening balances.
