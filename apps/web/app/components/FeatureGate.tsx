@@ -50,7 +50,7 @@ export default function FeatureGate({ featureKey, featureName, children }: Featu
               Back to Dashboard
             </Link>
             <a
-              href="mailto:admin@billnova.com?subject=Feature Upgrade"
+              href="mailto:support@billcrafts.com?subject=Feature Upgrade"
               className="rounded-xl bg-purple-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-purple-400 transition duration-150"
             >
               Contact Admin
