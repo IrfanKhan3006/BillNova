@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import SidebarLayout from '../components/SidebarLayout';
 import FeatureGate from '../components/FeatureGate';
 import { api } from '../lib/api';
+import { BRAND_NAME } from '../lib/brand';
 import { saveElementAsPdf } from '../lib/savePdf';
 import { useAuthStore } from '../store/authStore';
 import {
@@ -1350,7 +1351,7 @@ export default function PurchasesPage() {
                 <div className="flex justify-between items-start border-b border-zinc-200 pb-6">
                   <div>
                     <h2 className="text-2xl font-black tracking-tight text-zinc-950 uppercase">
-                      {user?.tenant?.name || 'BILLNOVA BUSINESS'}
+                      {user?.tenant?.name || `${BRAND_NAME.toUpperCase()} BUSINESS`}
                     </h2>
                     {user?.tenant?.gstin && (
                       <p className="text-xs font-semibold text-zinc-700 mt-1">GSTIN: {user.tenant.gstin}</p>
