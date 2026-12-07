@@ -210,7 +210,7 @@ Typecheck clean. Test suite: 20 passed, 3 failed — the 3 failures are pre-exis
 | `NumberSeries` | **Done, not yet seeded** — atomic allocator, 11 unit + 3 real-Postgres concurrency tests, all 10 numbering sites switched over. Live tenants stay on the legacy counters until `scripts/seed-number-series.cjs --apply` runs |
 | Test suite | Green: 12/12 API suites (109 tests, +3 skipped integration), 7/7 engine suites (145 tests) |
 | Local database | All 7 + 3 migrations applied; 5 new tables created; Decimal verification PASS (POST) |
-| Production | **Untouched.** 10 migrations unapplied, 4 defective invoices unfixed |
+| Production | **DEPLOYED 7 Dec 2026.** All 6 pending migrations applied to live Neon; verifier `RESULT: PASS (POST)` over 107 columns; 4 defective invoices fixed; GST heads backfilled on 250 documents; 221 number-series rows seeded for all 17 tenants. API live on `versions/manual-202612071534`. Web still on `manual-202612031552` (not required for Phase 0). |
 
 ### What is actually left in Phase 0
 
@@ -239,6 +239,20 @@ Typecheck clean. Test suite: 20 passed, 3 failed — the 3 failures are pre-exis
 No user-visible features. Everything behind flags.
 
 **Done when** a scripted fixture of documents produces an exactly-asserted Trial Balance, P&L and Balance Sheet (achieved); and a dry-run report shows pre- and post-migration totals identical per tenant for all 17 tenants (script written, not yet run against production).
+
+### Production deploy record — 7 December 2026
+
+Backup first, as always, but the backup that *looked* fine was not usable: a plain `pg_dump -Fc` of Neon carries Neon-only `pg_attver` column options, and restoring it into vanilla Postgres 18 failed on **every** `CREATE TABLE`, so it restored zero tables. A second plain-SQL dump with those lines stripped restored cleanly and was proved identical to live on every row count and money sum. **Keep both; only the stripped SQL one is restorable outside Neon.**
+
+The verifier earned its keep by refusing to let the migration run: 6 columns held sub-paise values (worst 0.0032, ~0.09 total across the database) that `Decimal(18,2)` would have rounded *silently*. Those were recorded to `~/Desktop/billcraft-db-backups/phase0-subpaise-rounding-record-*.txt` and then rounded in one explicit, counted statement (12 + 13 + 4 rows), so the migration's ALTER had nothing left to round. Two kinds were in there: real 4-decimal tax arithmetic, and pure float drift like `926.8199999999999` that rounding simply *fixes*.
+
+Row counts came through identical. The only figures that moved were the two intended ones: `927457.2999999999 → 927457.30` and the recorded 0.0086 of sub-paise.
+
+**The outage, and the lesson.** Minutes after the symlink switch, `/invoices` returned "Internal server error" — `cached plan must not change result type`. Live uses Neon's **pooled** endpoint, and the Postgres backends behind pgbouncer held prepared-statement plans built against the old `Float` types. Restarting the API does not clear them. The fix is `pg_terminate_backend` on every backend via the **direct** endpoint, then restart. **Any future type-changing migration must end with that step, before anyone opens the site.** Recorded in memory as `neon-type-migration-cached-plan`.
+
+Two smaller things the live run exposed: the GST backfill skipped soft-deleted documents, leaving a restorable bill with a `taxAmount` and zero heads (script fixed to include them); and the API had never shipped `@billnova/billing-engine`, which resolves to TypeScript source in the repo and had to be compiled and installed as a real package in the server's `node_modules`.
+
+Rollback, if ever needed: API `versions/manual-202612011502` (also in `~/last-api-rollback.txt`).
 
 **Open decision blocking Phase 1:** the Chart of Accounts in `packages/billing-engine/src/chart-of-accounts.ts` is engineer-written and not CA-reviewed. Two questions change the Phase 0 schema, so they must be answered before Phase 1 code depends on them:
 1. Debtors and creditors as control ledgers with a party dimension (current choice), or a ledger per party as TallyPrime does.

@@ -136,8 +136,12 @@ const TARGETS = [
       `SELECT d.id, d."tenantId", d."taxAmount", d."isInterState",
               p."stateCode" AS party_state, p."gstin" AS party_gstin
        FROM "${t.table}" d
-       LEFT JOIN "${t.partyTable}" p ON p.id = d."${t.partyFk}"
-       WHERE d."deletedAt" IS NULL`,
+       LEFT JOIN "${t.partyTable}" p ON p.id = d."${t.partyFk}"`,
+      // Soft-deleted documents are included deliberately. They can be restored
+      // from the admin recycle bin, and a restored bill carrying a taxAmount
+      // with zero GST heads is wrong data waiting to surface. Found on the
+      // live run: one deleted invoice and one deleted purchase bill were
+      // skipped by an earlier `WHERE "deletedAt" IS NULL` here.
     );
 
     let updated = 0;
