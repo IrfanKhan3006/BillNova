@@ -99,6 +99,34 @@ export class FiscalYearService {
   }
 
   /**
+   * The guard for an edit, which has two dates to answer for: where the
+   * document is now, and where the edit would move it to.
+   *
+   * Checking only the new date would let a document be dragged *out* of a
+   * closed period, which changes that period's figures just as much as
+   * dragging one in. Both ends have to be open.
+   *
+   * `newDate` is optional because most edits do not touch the date; when it is
+   * the same day as the current one the second check is skipped, so an
+   * unchanged date costs one query rather than two.
+   */
+  async assertPeriodOpenForEdit(
+    tenantId: string,
+    currentDate: Date,
+    newDate: Date | null | undefined,
+    documentLabel: string,
+  ): Promise<void> {
+    await this.assertPeriodOpen(tenantId, currentDate, documentLabel);
+
+    if (
+      newDate &&
+      startOfUtcDay(newDate).getTime() !== startOfUtcDay(currentDate).getTime()
+    ) {
+      await this.assertPeriodOpen(tenantId, newDate, documentLabel);
+    }
+  }
+
+  /**
    * Creates the Indian fiscal year (1 April - 31 March) containing `date`, or
    * returns it if it already exists.
    *

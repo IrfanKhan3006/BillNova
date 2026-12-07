@@ -11,6 +11,7 @@ import {
   loadProductMap,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
 
@@ -39,6 +40,7 @@ export class PurchasesService {
     private prisma: PrismaService,
     private subscriptionService: SubscriptionService,
     private stock: StockService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   // ─── Purchase Invoices ──────────────────────────────────────────────────────
@@ -113,6 +115,15 @@ export class PurchasesService {
   async create(tenantId: string, data: any, createdById?: string) {
     // 0. Enforce Pro-Level Subscription / 7-Bill Limit Gate
     await this.subscriptionService.assertCanCreateInvoice(tenantId);
+
+    // 0b. Refuse the write outright if it is dated into a closed period.
+    // Before the transaction, so a locked period costs no vendor lookup and no
+    // number allocation. `date` absent means today, which is what gets stored.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'purchase',
+    );
 
     let vendorId = data.vendorId;
     const {
@@ -367,6 +378,11 @@ export class PurchasesService {
       throw new NotFoundException('Purchase invoice not found.');
     }
 
+    // A delete reverses stock and marks the bill gone, which changes a closed
+    // period's figures just as surely as a create would. It is checked against
+    // the bill's own date, not today's.
+    await this.fiscalYears.assertPeriodOpen(tenantId, purchase.date, 'purchase');
+
     return this.prisma.$transaction(async (tx) => {
       // Revert stock if it was received. This is now a reversal on the stock
       // ledger: each movement this bill made gets its opposite appended, and
@@ -526,6 +542,13 @@ export class PurchasesService {
     if (!parsedAmount || parsedAmount <= 0) {
       throw new BadRequestException('Payment amount must be greater than 0.');
     }
+
+    // A supplier payment moves money, so a closed period refuses it too.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      date ? new Date(date) : new Date(),
+      'vendor payment',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const vendor = await tx.vendor.findFirst({

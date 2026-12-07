@@ -51,6 +51,7 @@ export class InvoicesService {
     private prisma: PrismaService,
     private subscriptionService: SubscriptionService,
     private stock: StockService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(
@@ -288,6 +289,14 @@ export class InvoicesService {
       throw new BadRequestException('Invoice items are required.');
     }
 
+    // A bill dated inside a closed period is refused before any write, so the
+    // books behind a filed return cannot move underneath it (roadmap F4).
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      date ? new Date(date) : new Date(),
+      'invoice',
+    );
+
     return this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.findUnique({
         where: { id: tenantId },
@@ -517,6 +526,15 @@ export class InvoicesService {
       throw new NotFoundException('Invoice not found.');
     }
 
+    // Both dates are checked: a bill cannot be edited while it sits in a
+    // closed period, and cannot be moved into one either.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      oldInvoice.date,
+      date ? new Date(date) : null,
+      'invoice',
+    );
+
     return this.prisma.$transaction(async (tx) => {
       let subTotal = oldInvoice.subTotal;
       let taxAmount = oldInvoice.taxAmount;
@@ -671,6 +689,10 @@ export class InvoicesService {
     if (invoice.status === 'VOID') {
       throw new BadRequestException('This bill is already cancelled.');
     }
+
+    // Cancelling a bill removes it from the period's figures, so it is a
+    // write into that period and not into today's.
+    await this.fiscalYears.assertPeriodOpen(tenantId, invoice.date, 'invoice');
 
     if (compare(invoice.amountPaid, 0) > 0) {
       throw new BadRequestException(

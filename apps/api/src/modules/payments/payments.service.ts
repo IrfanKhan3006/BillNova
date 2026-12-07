@@ -11,6 +11,7 @@ import {
 } from '@billnova/billing-engine';
 
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 
 import { InvoicesService } from '../invoices/invoices.service';
 
@@ -19,6 +20,7 @@ export class PaymentsService {
   constructor(
     private prisma: PrismaService,
     private invoicesService: InvoicesService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(tenantId: string, customerId?: string) {
@@ -52,6 +54,14 @@ export class PaymentsService {
     if (amount <= 0) {
       throw new BadRequestException('The payment amount must be greater than 0.');
     }
+
+    // A receipt moves money and changes a bill's outstanding balance, so it is
+    // refused when its date falls in a closed period.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      date ? new Date(date) : new Date(),
+      'payment',
+    );
 
     // Verify customer
     const customer = await this.prisma.customer.findFirst({

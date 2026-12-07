@@ -6,6 +6,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import {
   generateDocumentNumber,
   computeDocumentTotals,
@@ -32,7 +33,10 @@ const TENANT_HEADER = {
  */
 @Injectable()
 export class DebitNotesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private fiscalYears: FiscalYearService,
+  ) {}
 
   async list(
     tenantId: string,
@@ -220,6 +224,10 @@ export class DebitNotesService {
       throw new BadRequestException('This debit note is already cancelled.');
     }
 
+    // Cancelling reverses stock and the vendor's balance, so it is a write
+    // into the note's own period.
+    await this.fiscalYears.assertPeriodOpen(tenantId, note.date, 'debit note');
+
     return this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
 
@@ -282,6 +290,14 @@ export class DebitNotesService {
         'Only a draft debit note can be edited. Cancel it and raise a new one instead.',
       );
     }
+
+    // Both ends of the move have to be in an open period.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      existing.date,
+      data.date !== undefined ? new Date(data.date) : null,
+      'debit note',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const scalarUpdate: any = {};
@@ -413,6 +429,15 @@ export class DebitNotesService {
     data: any,
     createdById?: string,
   ) {
+    // Refuse a document dated into a closed period before anything is
+    // numbered or written. This is the single funnel for both the plain create
+    // and the convert-from path, so neither can bypass it.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'debit note',
+    );
+
     const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) {
       throw new NotFoundException('Tenant profile not found.');

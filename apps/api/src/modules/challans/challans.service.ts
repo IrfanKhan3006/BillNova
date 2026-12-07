@@ -4,12 +4,15 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import {
   generateDocumentNumber,
   computeDocumentTotals,
   ensureShareToken,
+  loadProductMap,
 } from '../../common/utils/document-number.util';
+import { StockService } from '../stock/stock.service';
 
 const TENANT_HEADER = {
   name: true,
@@ -36,6 +39,8 @@ export class ChallansService {
   constructor(
     private prisma: PrismaService,
     private invoicesService: InvoicesService,
+    private stock: StockService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(
@@ -214,7 +219,7 @@ export class ChallansService {
     return this.prisma.$transaction(async (tx) => {
       if (!challan.stockApplied) {
         const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
-        await this.moveStock(tx, tenantId, challan.items, tenant, 'out');
+        await this.moveStock(tx, tenantId, challan.items, tenant, 'out', challan);
       }
 
       return tx.deliveryChallan.update({
@@ -326,6 +331,14 @@ export class ChallansService {
         'This delivery challan is already cancelled.',
       );
     }
+
+    // Cancelling returns the goods to stock, which is a write into the
+    // challan's own period.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      challan.date,
+      'delivery challan',
+    );
     if (challan.convertedInvoiceId) {
       throw new BadRequestException(
         'This delivery challan has been billed and can no longer be cancelled.',
@@ -335,7 +348,7 @@ export class ChallansService {
     return this.prisma.$transaction(async (tx) => {
       if (challan.stockApplied) {
         const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
-        await this.moveStock(tx, tenantId, challan.items, tenant, 'in');
+        await this.moveStock(tx, tenantId, challan.items, tenant, 'in', challan);
       }
 
       return tx.deliveryChallan.update({
@@ -358,6 +371,14 @@ export class ChallansService {
         'This delivery challan has already been billed and can no longer be edited.',
       );
     }
+
+    // Both ends of the move have to be in an open period.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      existing.date,
+      data.date !== undefined ? new Date(data.date) : null,
+      'delivery challan',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const scalarUpdate: any = {};
@@ -516,6 +537,14 @@ export class ChallansService {
     data: any,
     createdById?: string,
   ) {
+    // Refuse a document dated into a closed period before anything is
+    // numbered or written.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'delivery challan',
+    );
+
     const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) {
       throw new NotFoundException('Tenant profile not found.');
@@ -542,11 +571,7 @@ export class ChallansService {
     const dispatchedOnCreate =
       data.status === 'DISPATCHED' || data.status === 'DELIVERED';
 
-    if (dispatchedOnCreate) {
-      await this.moveStock(tx, tenantId, totals.items, tenant, 'out');
-    }
-
-    return tx.deliveryChallan.create({
+    const created = await tx.deliveryChallan.create({
       data: {
         tenantId,
         customerId: data.customerId,
@@ -576,6 +601,15 @@ export class ChallansService {
       },
       include: { items: true, customer: true },
     });
+
+    // After the create, not before: every movement names the document that
+    // caused it, and that needs the challan's id. Lines come from the created
+    // items, so each movement carries the id of the exact line behind it.
+    if (dispatchedOnCreate) {
+      await this.moveStock(tx, tenantId, created.items, tenant, 'out', created);
+    }
+
+    return created;
   }
 
   /**
@@ -589,29 +623,34 @@ export class ChallansService {
     items: any[],
     tenant: any,
     direction: 'in' | 'out',
+    challan?: { id?: string | null; challanNumber?: string | null; date?: Date | null },
   ) {
     if (!tenant?.trackInventory) return;
 
-    for (const item of items) {
-      if (!item.productId) continue;
+    // Goods leaving on a challan are a DELIVERY; bringing them back is a
+    // REVERSAL, so the ledger says why stock moved and not merely which way.
+    const products = await loadProductMap(tx, tenantId, items);
 
-      const product = await tx.product.findFirst({
-        where: { id: item.productId, tenantId, deletedAt: null },
-        select: { id: true, isService: true },
-      });
-      if (!product || product.isService) continue;
-
-      const qty = Math.max(0, Math.round(Number(item.qty) || 0));
-      if (qty === 0) continue;
-
-      await tx.product.update({
-        where: { id: product.id },
-        data:
-          direction === 'in'
-            ? { stock: { increment: qty } }
-            : { stock: { decrement: qty } },
-      });
-    }
+    await this.stock.recordMovements(tx, {
+      tenantId,
+      lines: items.map((item) => ({
+        productId: item.productId,
+        qty: item.qty,
+        price: item.price,
+        sourceItemId: item.id ?? null,
+      })),
+      type: direction === 'out' ? 'DELIVERY' : 'REVERSAL',
+      direction: direction === 'out' ? 'OUT' : 'IN',
+      sourceType: 'DELIVERY_CHALLAN',
+      sourceId: String(challan?.id ?? ''),
+      date: challan?.date ?? null,
+      narration:
+        direction === 'out'
+          ? `Despatched on ${challan?.challanNumber ?? 'challan'}`
+          : `Returned to stock, ${challan?.challanNumber ?? 'challan'} cancelled`,
+      trackInventory: true,
+      products,
+    });
   }
 
   private async loadProducts(tx: any, tenantId: string, items: any[]) {
