@@ -116,6 +116,7 @@ export class QuotationsService {
         counterField: 'quotationCounter',
         prefix: tenant.quotationPrefix || 'QT',
         currentCounter: tenant.quotationCounter || 0,
+        seriesType: 'QUOTATION',
       });
 
       const products = await this.loadProducts(tx, tenantId, items);

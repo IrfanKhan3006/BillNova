@@ -120,6 +120,7 @@ export class PurchaseOrdersService {
         counterField: 'purchaseOrderCounter',
         prefix: tenant.purchaseOrderPrefix || 'PO',
         currentCounter: tenant.purchaseOrderCounter || 0,
+        seriesType: 'PURCHASE_ORDER',
       });
 
       const products = await this.loadProducts(tx, tenantId, items);

@@ -478,6 +478,7 @@ export class DebitNotesService {
       counterField: 'debitNoteCounter',
       prefix: tenant.debitNotePrefix || 'DN',
       currentCounter: tenant.debitNoteCounter || 0,
+      seriesType: 'DEBIT_NOTE',
     });
 
     const products = await this.loadProducts(tx, tenantId, data.items);

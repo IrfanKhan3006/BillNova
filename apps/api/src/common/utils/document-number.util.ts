@@ -1,14 +1,30 @@
 import * as crypto from 'crypto';
 import { NotFoundException } from '@nestjs/common';
+import type { NumberedDocumentType } from '@billnova/billing-engine';
+
+import { allocateUnusedFromSeries } from './number-series.util';
 
 /**
- * Shared numbering for the order documents (quotations, sales orders,
- * purchase orders).
+ * Shared document numbering.
  *
- * Mirrors the collision-safe scheme the invoice and purchase-invoice services
- * already use: take the higher of the tenant counter and the real row count,
- * then walk forward until the number is free. Must be called inside a
- * transaction so the counter bump and the document insert commit together.
+ * Two schemes live here, and which one runs is a property of the tenant's
+ * data rather than of this code:
+ *
+ *   1. `number_series`, when the tenant has a row for the document type. One
+ *      atomic `UPDATE ... RETURNING` per number, so two concurrent requests
+ *      cannot be handed the same one. See `number-series.util.ts`.
+ *   2. The legacy tenant counter columns, when it does not. Read the counter,
+ *      count the rows, take the higher, walk forward past collisions. This is
+ *      the scheme every live tenant still numbers from, and it is racy -- the
+ *      walk-forward loop hides the race rather than preventing it.
+ *
+ * Keeping the fallback is what makes the switchover safe: seeding a tenant
+ * moves it to the atomic path, and nothing has to be deployed in step with
+ * the data migration. The tenant columns can be dropped once every tenant is
+ * seeded and the fallback stops being reached.
+ *
+ * Must be called inside a transaction so the counter bump and the document
+ * insert commit together.
  */
 
 type NumberedDelegate = {
@@ -25,6 +41,13 @@ export interface DocumentNumberConfig {
   counterField: string;
   prefix: string;
   currentCounter: number;
+  /**
+   * The `number_series` document type to draw from, when the tenant has been
+   * seeded. Omitted means series allocation is skipped entirely and the legacy
+   * counter is used -- which is how a caller opts out rather than silently
+   * getting the wrong series.
+   */
+  seriesType?: NumberedDocumentType;
 }
 
 export interface GeneratedDocumentNumber {
@@ -39,6 +62,40 @@ export async function generateDocumentNumber(
 ): Promise<GeneratedDocumentNumber> {
   const { delegate, numberField, prefix, currentCounter } = config;
 
+  const isTaken = async (documentNumber: string) =>
+    Boolean(
+      await delegate.findFirst({
+        where: { tenantId, [numberField]: documentNumber },
+        select: { id: true },
+      }),
+    );
+
+  // Scheme 1: the tenant's own series, if it has one.
+  if (config.seriesType) {
+    const allocated = await allocateUnusedFromSeries(
+      tx,
+      tenantId,
+      config.seriesType,
+      isTaken,
+    );
+
+    if (allocated) {
+      // The legacy counter is kept in step so that a rollback of the series
+      // table -- or a tenant moved back to the fallback -- does not start
+      // handing out numbers that already exist.
+      await tx.tenant.update({
+        where: { id: tenantId },
+        data: { [config.counterField]: allocated.counter },
+      });
+
+      return {
+        documentNumber: allocated.documentNumber,
+        nextCounter: allocated.counter,
+      };
+    }
+  }
+
+  // Scheme 2: the legacy tenant counter.
   const existingCount = await delegate.count({ where: { tenantId } });
   let nextCounter = Math.max(currentCounter || 0, existingCount) + 1;
 

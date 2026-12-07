@@ -480,6 +480,7 @@ export class CreditNotesService {
       counterField: 'creditNoteCounter',
       prefix: tenant.creditNotePrefix || 'CN',
       currentCounter: tenant.creditNoteCounter || 0,
+      seriesType: 'CREDIT_NOTE',
     });
 
     const products = await this.loadProducts(tx, tenantId, data.items);

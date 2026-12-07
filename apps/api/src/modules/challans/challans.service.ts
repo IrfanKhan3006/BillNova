@@ -556,6 +556,7 @@ export class ChallansService {
       counterField: 'challanCounter',
       prefix: tenant.challanPrefix || 'DC',
       currentCounter: tenant.challanCounter || 0,
+      seriesType: 'CHALLAN',
     });
 
     const products = await this.loadProducts(tx, tenantId, data.items);

@@ -444,6 +444,7 @@ export class SalesOrdersService {
       counterField: 'salesOrderCounter',
       prefix: tenant.salesOrderPrefix || 'SO',
       currentCounter: tenant.salesOrderCounter || 0,
+      seriesType: 'SALES_ORDER',
     });
 
     const products = await this.loadProducts(tx, tenantId, data.items);

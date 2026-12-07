@@ -1,5 +1,6 @@
 import {
   computeDocumentTotals,
+  generateDocumentNumber,
   roundMoney,
   roundQuantity,
 } from './document-number.util';
@@ -219,5 +220,133 @@ describe('computeDocumentTotals', () => {
         }
       }
     }
+  });
+});
+
+describe('generateDocumentNumber: which scheme runs', () => {
+  /**
+   * The switchover itself. A tenant with a `number_series` row must get the
+   * atomic path; a tenant without one must keep the legacy counter, because
+   * that is every live tenant until the seeder has run.
+   */
+
+  function fakeTx(opts: { series?: boolean; existing?: string[] } = {}) {
+    const existing = new Set(opts.existing ?? []);
+    let nextNumber = 7;
+    const tenantUpdates: unknown[] = [];
+
+    const tx = {
+      async $queryRawUnsafe(_sql: string, ..._params: unknown[]) {
+        if (!opts.series) return [];
+        const counter = nextNumber;
+        nextNumber += 1;
+        return [
+          {
+            prefix: 'QT',
+            separator: '-',
+            padding: 5,
+            resetAnnually: false,
+            counter,
+          },
+        ];
+      },
+      quotation: {
+        async count() {
+          return existing.size;
+        },
+        async findFirst({ where }: { where: Record<string, unknown> }) {
+          const number = where.quotationNumber as string;
+          return existing.has(number) ? { id: 'x' } : null;
+        },
+      },
+      tenant: {
+        async update(args: unknown) {
+          tenantUpdates.push(args);
+          return {};
+        },
+      },
+    };
+
+    return { tx, tenantUpdates };
+  }
+
+  const config = {
+    numberField: 'quotationNumber',
+    counterField: 'quotationCounter',
+    prefix: 'QT',
+    currentCounter: 41,
+    seriesType: 'QUOTATION' as const,
+  };
+
+  it('uses the series when the tenant has one, ignoring the legacy counter', async () => {
+    const { tx } = fakeTx({ series: true });
+
+    const result = await generateDocumentNumber(tx as never, 't1', {
+      ...config,
+      delegate: tx.quotation,
+    });
+
+    // 7 from the series, not 42 from the tenant counter.
+    expect(result).toEqual({ documentNumber: 'QT-00007', nextCounter: 7 });
+  });
+
+  it('keeps the legacy counter in step with the series', async () => {
+    // So that a tenant moved back off the series does not start handing out
+    // numbers that already exist.
+    const { tx, tenantUpdates } = fakeTx({ series: true });
+
+    await generateDocumentNumber(tx as never, 't1', {
+      ...config,
+      delegate: tx.quotation,
+    });
+
+    expect(tenantUpdates).toEqual([
+      { where: { id: 't1' }, data: { quotationCounter: 7 } },
+    ]);
+  });
+
+  it('falls back to the legacy counter when the tenant has no series', async () => {
+    const { tx } = fakeTx({ series: false });
+
+    const result = await generateDocumentNumber(tx as never, 't1', {
+      ...config,
+      delegate: tx.quotation,
+    });
+
+    expect(result).toEqual({ documentNumber: 'QT-00042', nextCounter: 42 });
+  });
+
+  it('skips the series entirely when no seriesType is given', async () => {
+    const { tx } = fakeTx({ series: true });
+    const spy = jest.spyOn(tx, '$queryRawUnsafe');
+
+    const result = await generateDocumentNumber(tx as never, 't1', {
+      numberField: 'quotationNumber',
+      counterField: 'quotationCounter',
+      prefix: 'QT',
+      currentCounter: 41,
+      delegate: tx.quotation,
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(result.documentNumber).toBe('QT-00042');
+  });
+
+  it('walks past a number the document table already holds, on either scheme', async () => {
+    const seeded = fakeTx({ series: true, existing: ['QT-00007'] });
+    await expect(
+      generateDocumentNumber(seeded.tx as never, 't1', {
+        ...config,
+        delegate: seeded.tx.quotation,
+      }),
+    ).resolves.toMatchObject({ documentNumber: 'QT-00008' });
+
+    const legacy = fakeTx({ series: false, existing: ['QT-00042'] });
+    await expect(
+      generateDocumentNumber(legacy.tx as never, 't1', {
+        ...config,
+        delegate: legacy.tx.quotation,
+      }),
+    ).resolves.toMatchObject({ documentNumber: 'QT-00043' });
   });
 });

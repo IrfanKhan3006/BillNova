@@ -8,6 +8,7 @@ import { compare } from '@billnova/billing-engine';
 import {
   ComputedLine,
   computeDocumentTotals,
+  generateDocumentNumber,
   loadProductMap,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
@@ -203,30 +204,22 @@ export class PurchasesService {
         throw new NotFoundException('Tenant not found.');
       }
 
-      const existingPurchasesCount = await tx.purchaseInvoice.count({
-        where: { tenantId },
-      });
-      let nextCounter =
-        Math.max(tenant.purchaseCounter || 0, existingPurchasesCount) + 1;
-      const purchasePrefix = tenant.purchasePrefix || 'PUR';
-      let purchaseNumber = `${purchasePrefix}-${String(nextCounter).padStart(5, '0')}`;
-
-      // Check collision
-      let collision = await tx.purchaseInvoice.findUnique({
-        where: { tenantId_purchaseNumber: { tenantId, purchaseNumber } },
-      });
-      while (collision) {
-        nextCounter += 1;
-        purchaseNumber = `${purchasePrefix}-${String(nextCounter).padStart(5, '0')}`;
-        collision = await tx.purchaseInvoice.findUnique({
-          where: { tenantId_purchaseNumber: { tenantId, purchaseNumber } },
-        });
-      }
-
-      await tx.tenant.update({
-        where: { id: tenantId },
-        data: { purchaseCounter: nextCounter },
-      });
+      // The same numbering as every other document type, which also means
+      // the supplier bill series now comes from `number_series` for any tenant
+      // that has been seeded. This replaced a copy of the read-count-then-walk
+      // scheme that lived here.
+      const { documentNumber: purchaseNumber } = await generateDocumentNumber(
+        tx,
+        tenantId,
+        {
+          delegate: tx.purchaseInvoice,
+          numberField: 'purchaseNumber',
+          counterField: 'purchaseCounter',
+          prefix: tenant.purchasePrefix || 'PUR',
+          currentCounter: tenant.purchaseCounter || 0,
+          seriesType: 'PURCHASE',
+        },
+      );
 
       // 3. Calculate line items, on the same shared maths as every other
       // document type -- including the rupee rounding the purchase side was

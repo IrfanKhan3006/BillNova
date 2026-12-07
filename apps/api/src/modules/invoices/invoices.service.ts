@@ -18,6 +18,7 @@ import {
 import {
   ComputedLine,
   computeDocumentTotals,
+  generateDocumentNumber,
   loadProductMap,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
@@ -346,25 +347,35 @@ export class InvoicesService {
         (compare(data.advanceAmount ?? 0, 0) > 0 && compare(amountDue, 0) > 0)
       );
 
-      // 2. Generate Invoice Number (Dedicated advancePrefix sequence or standard invoicePrefix)
-      let invoiceNumber: string;
-      if (isAdvance) {
-        const nextCounter = (tenant.advanceCounter || 0) + 1;
-        const formattedCounter = String(nextCounter).padStart(5, '0');
-        invoiceNumber = `${tenant.advancePrefix || 'ADV'}-${formattedCounter}`;
-        await tx.tenant.update({
-          where: { id: tenantId },
-          data: { advanceCounter: nextCounter },
-        });
-      } else {
-        const nextCounter = tenant.invoiceCounter + 1;
-        const formattedCounter = String(nextCounter).padStart(5, '0');
-        invoiceNumber = `${tenant.invoicePrefix || 'INV'}-${formattedCounter}`;
-        await tx.tenant.update({
-          where: { id: tenantId },
-          data: { invoiceCounter: nextCounter },
-        });
-      }
+      // 2. Generate the bill number. An advance bill draws from its own
+      // series so the two sequences stay independent.
+      //
+      // This used to be `counter + 1` inline, with no check that the number
+      // was free -- and `invoiceNumber` is unique per tenant, so a bill
+      // imported or numbered by hand turned the next create into a 500. The
+      // shared helper checks, and prefers `number_series` where the tenant has
+      // one.
+      const { documentNumber: invoiceNumber } = await generateDocumentNumber(
+        tx,
+        tenantId,
+        isAdvance
+          ? {
+              delegate: tx.invoice,
+              numberField: 'invoiceNumber',
+              counterField: 'advanceCounter',
+              prefix: tenant.advancePrefix || 'ADV',
+              currentCounter: tenant.advanceCounter || 0,
+              seriesType: 'ADVANCE',
+            }
+          : {
+              delegate: tx.invoice,
+              numberField: 'invoiceNumber',
+              counterField: 'invoiceCounter',
+              prefix: tenant.invoicePrefix || 'INV',
+              currentCounter: tenant.invoiceCounter || 0,
+              seriesType: 'INVOICE',
+            },
+      );
 
       // Determine final invoice status
       let finalStatus = status || 'SENT';
@@ -776,21 +787,32 @@ export class InvoicesService {
         const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
         if (!tenant) throw new NotFoundException('Business profile not found.');
 
-        if (invoice.isAdvance && !invoice.advanceConverted) {
-          const nextCounter = (tenant.advanceCounter || 0) + 1;
-          invoiceNumber = `${tenant.advancePrefix || 'ADV'}-${String(nextCounter).padStart(5, '0')}`;
-          await tx.tenant.update({
-            where: { id: tenantId },
-            data: { advanceCounter: nextCounter },
-          });
-        } else {
-          const nextCounter = tenant.invoiceCounter + 1;
-          invoiceNumber = `${tenant.invoicePrefix || 'INV'}-${String(nextCounter).padStart(5, '0')}`;
-          await tx.tenant.update({
-            where: { id: tenantId },
-            data: { invoiceCounter: nextCounter },
-          });
-        }
+        const isAdvanceSeries =
+          invoice.isAdvance && !invoice.advanceConverted;
+
+        const renumbered = await generateDocumentNumber(
+          tx,
+          tenantId,
+          isAdvanceSeries
+            ? {
+                delegate: tx.invoice,
+                numberField: 'invoiceNumber',
+                counterField: 'advanceCounter',
+                prefix: tenant.advancePrefix || 'ADV',
+                currentCounter: tenant.advanceCounter || 0,
+                seriesType: 'ADVANCE',
+              }
+            : {
+                delegate: tx.invoice,
+                numberField: 'invoiceNumber',
+                counterField: 'invoiceCounter',
+                prefix: tenant.invoicePrefix || 'INV',
+                currentCounter: tenant.invoiceCounter || 0,
+                seriesType: 'INVOICE',
+              },
+        );
+
+        invoiceNumber = renumbered.documentNumber;
       }
 
       // Re-apply what remove() reverted
@@ -843,14 +865,21 @@ export class InvoicesService {
     });
     if (!tenant) return null;
 
-    const nextCounter = tenant.invoiceCounter + 1;
-    const formattedCounter = String(nextCounter).padStart(5, '0');
-    const finalInvoiceNumber = `${tenant.invoicePrefix || 'INV'}-${formattedCounter}`;
-
-    await tx.tenant.update({
-      where: { id: tenantId },
-      data: { invoiceCounter: nextCounter },
-    });
+    // The advance bill is renumbered into the regular series. Through the
+    // shared helper, so the number is checked free and comes from
+    // `number_series` where the tenant has one.
+    const { documentNumber: finalInvoiceNumber } = await generateDocumentNumber(
+      tx,
+      tenantId,
+      {
+        delegate: tx.invoice,
+        numberField: 'invoiceNumber',
+        counterField: 'invoiceCounter',
+        prefix: tenant.invoicePrefix || 'INV',
+        currentCounter: tenant.invoiceCounter || 0,
+        seriesType: 'INVOICE',
+      },
+    );
 
     const previousAdvanceNumber = advanceInvoice.invoiceNumber;
     const finalNotes = advanceInvoice.notes
