@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { plain } from '@billnova/billing-engine';
+
 import { PrismaService } from '../../database/prisma.service';
 
 @Injectable()
@@ -43,7 +45,8 @@ export class DashboardService {
       ...(createdById ? { createdById } : {}),
     };
 
-    const [sales, purchases] = await Promise.all([
+    const [sales, purchases] = plain(
+      await Promise.all([
       this.prisma.invoice.findMany({
         where: salesWhere,
         select: {
@@ -60,7 +63,8 @@ export class DashboardService {
         where: purchaseWhere,
         select: { date: true, totalAmount: true },
       }),
-    ]);
+      ]),
+    );
 
     const daily = to.getTime() - from.getTime() <= 62 * 86400000;
     const keyOf = (d: Date) =>

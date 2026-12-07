@@ -3,7 +3,15 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import {
+  atLeastZero,
+  compare,
+  subtract,
+  sum,
+} from '@billnova/billing-engine';
+
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 
 import { InvoicesService } from '../invoices/invoices.service';
 
@@ -12,6 +20,7 @@ export class PaymentsService {
   constructor(
     private prisma: PrismaService,
     private invoicesService: InvoicesService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(tenantId: string, customerId?: string) {
@@ -46,6 +55,14 @@ export class PaymentsService {
       throw new BadRequestException('The payment amount must be greater than 0.');
     }
 
+    // A receipt moves money and changes a bill's outstanding balance, so it is
+    // refused when its date falls in a closed period.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      date ? new Date(date) : new Date(),
+      'payment',
+    );
+
     // Verify customer
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId, deletedAt: null },
@@ -67,13 +84,15 @@ export class PaymentsService {
           throw new NotFoundException('Invoice not found.');
         }
 
-        const newAmountPaid = invoice.amountPaid + amount;
-        const newAmountDue = Math.max(0, invoice.totalAmount - newAmountPaid);
+        const newAmountPaid = sum(invoice.amountPaid, amount);
+        const newAmountDue = atLeastZero(
+          subtract(invoice.totalAmount, newAmountPaid),
+        );
         let newStatus: any = invoice.status;
 
-        if (newAmountDue <= 0) {
+        if (compare(newAmountDue, 0) <= 0) {
           newStatus = 'PAID';
-        } else if (newAmountPaid > 0) {
+        } else if (compare(newAmountPaid, 0) > 0) {
           newStatus = 'PARTIALLY_PAID';
         }
 
@@ -88,7 +107,11 @@ export class PaymentsService {
 
         // If this is an Advance Bill and the remaining due amount is now 100% fulfilled,
         // automatically generate a regular new Final Tax Invoice!
-        if (newAmountDue <= 0 && invoice.isAdvance && !invoice.advanceConverted) {
+        if (
+          compare(newAmountDue, 0) <= 0 &&
+          invoice.isAdvance &&
+          !invoice.advanceConverted
+        ) {
           convertedInvoice = await this.invoicesService.convertAdvanceInvoiceToFinalBill(
             tx,
             tenantId,

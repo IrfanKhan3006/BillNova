@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import SidebarLayout from '../components/SidebarLayout';
 import FeatureGate from '../components/FeatureGate';
 import { api } from '../lib/api';
+import { BRAND_NAME } from '../lib/brand';
 import { saveElementAsPdf } from '../lib/savePdf';
 import { useAuthStore } from '../store/authStore';
 import {
@@ -360,7 +361,7 @@ export default function PurchasesPage() {
         items: validItems.map((it) => ({
           productId: it.productId && String(it.productId).trim() !== '' ? String(it.productId).trim() : undefined,
           name: it.name.trim(),
-          qty: Math.max(1, Math.round(Number(it.qty) || 1)),
+          qty: Number(it.qty) > 0 ? Number(it.qty) : 1,
           price: Number(it.price) || 0,
           taxRate: Number(it.taxRate) || 0,
           discountRate: Number(it.discountRate) || 0,
@@ -503,12 +504,16 @@ export default function PurchasesPage() {
     return { totalPurchases, totalPayable, totalBills, totalVendors, isFiltered };
   }, [purchases, filteredPurchases, vendors, search, statusFilter, startDate, endDate]);
 
+  // The print view calls toFixed directly, so coerce first: an amount that
+  // ever arrived as a string or undefined would otherwise throw or print NaN.
+  const money = (val: unknown) => Number(val ?? 0) || 0;
+
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
       maximumFractionDigits: 2,
-    }).format(amount);
+    }).format(Number(amount) || 0);
   };
 
   return (
@@ -1112,9 +1117,10 @@ export default function PurchasesPage() {
                           <label className="text-[10px] text-zinc-400 block mb-0.5">{isTravel ? 'Pack' : 'Qty'}</label>
                           <input
                             type="number"
-                            min="1"
+                            min="0"
+                            step="any"
                             value={it.qty}
-                            onChange={(e) => handleItemChange(idx, 'qty', parseInt(e.target.value) || 1)}
+                            onChange={(e) => handleItemChange(idx, 'qty', parseFloat(e.target.value) || 1)}
                             className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-purple-500"
                             required
                           />
@@ -1345,7 +1351,7 @@ export default function PurchasesPage() {
                 <div className="flex justify-between items-start border-b border-zinc-200 pb-6">
                   <div>
                     <h2 className="text-2xl font-black tracking-tight text-zinc-950 uppercase">
-                      {user?.tenant?.name || 'BILLNOVA BUSINESS'}
+                      {user?.tenant?.name || `${BRAND_NAME.toUpperCase()} BUSINESS`}
                     </h2>
                     {user?.tenant?.gstin && (
                       <p className="text-xs font-semibold text-zinc-700 mt-1">GSTIN: {user.tenant.gstin}</p>
@@ -1464,9 +1470,9 @@ export default function PurchasesPage() {
                           {it.hsnCode && <span className="text-[10px] text-zinc-500 font-mono ml-1.5">(HSN: {it.hsnCode})</span>}
                         </td>
                         <td className="py-2.5 px-3 text-center font-bold">{it.qty} {isTravel ? 'Pack' : ''}</td>
-                        <td className="py-2.5 px-3 text-right">₹{it.price.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right">₹{money(it.price).toFixed(2)}</td>
                         <td className="py-2.5 px-3 text-right">{it.taxRate}%</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-zinc-900">₹{it.total.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-zinc-900">₹{money(it.total).toFixed(2)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1486,7 +1492,7 @@ export default function PurchasesPage() {
                   <div className="w-64 space-y-1.5">
                     <div className="flex justify-between text-zinc-600">
                       <span>Subtotal:</span>
-                      <span>₹{selectedInvoice.subTotal.toFixed(2)}</span>
+                      <span>₹{money(selectedInvoice.subTotal).toFixed(2)}</span>
                     </div>
 
                     {(() => {
@@ -1498,7 +1504,7 @@ export default function PurchasesPage() {
                         return (
                           <div className="flex justify-between text-zinc-700">
                             <span>IGST:</span>
-                            <span className="font-semibold">₹{selectedInvoice.taxAmount.toFixed(2)}</span>
+                            <span className="font-semibold">₹{money(selectedInvoice.taxAmount).toFixed(2)}</span>
                           </div>
                         );
                       }
@@ -1506,11 +1512,11 @@ export default function PurchasesPage() {
                         <>
                           <div className="flex justify-between text-zinc-700">
                             <span>CGST:</span>
-                            <span className="font-semibold">₹{(selectedInvoice.taxAmount / 2).toFixed(2)}</span>
+                            <span className="font-semibold">₹{(money(selectedInvoice.taxAmount) / 2).toFixed(2)}</span>
                           </div>
                           <div className="flex justify-between text-zinc-700">
                             <span>SGST:</span>
-                            <span className="font-semibold">₹{(selectedInvoice.taxAmount / 2).toFixed(2)}</span>
+                            <span className="font-semibold">₹{(money(selectedInvoice.taxAmount) / 2).toFixed(2)}</span>
                           </div>
                         </>
                       );
@@ -1518,19 +1524,19 @@ export default function PurchasesPage() {
 
                     <div className="flex justify-between text-zinc-600 border-b border-zinc-200 pb-1">
                       <span>Total GST:</span>
-                      <span>₹{selectedInvoice.taxAmount.toFixed(2)}</span>
+                      <span>₹{money(selectedInvoice.taxAmount).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between font-bold text-zinc-950 text-sm pt-1">
                       <span>Invoice Total:</span>
-                      <span>₹{selectedInvoice.totalAmount.toFixed(2)}</span>
+                      <span>₹{money(selectedInvoice.totalAmount).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between text-emerald-700 font-semibold pt-1">
                       <span>Amount Paid:</span>
-                      <span>₹{selectedInvoice.amountPaid.toFixed(2)}</span>
+                      <span>₹{money(selectedInvoice.amountPaid).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between text-amber-700 font-bold border-t border-zinc-100 pt-1">
                       <span>Balance Due:</span>
-                      <span>₹{selectedInvoice.amountDue.toFixed(2)}</span>
+                      <span>₹{money(selectedInvoice.amountDue).toFixed(2)}</span>
                     </div>
                   </div>
                 </div>

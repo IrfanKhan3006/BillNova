@@ -29,7 +29,7 @@
 .landing-page-root .billing-toggle button[aria-pressed='true'] {
     background: var(--primary);
     color: #09090b;
-    box-shadow: 0 4px 16px rgba(16, 185, 129, 0.22);
+    box-shadow: 0 4px 16px rgba(37, 99, 235, 0.22);
 }
 
 /* Plan cards */
@@ -64,7 +64,7 @@
 .landing-page-root .plan-card:hover {
     transform: translateY(-5px);
     border-color: var(--border-color-glow);
-    box-shadow: 0 10px 30px rgba(16, 185, 129, 0.06);
+    box-shadow: 0 10px 30px rgba(37, 99, 235, 0.06);
 }
 
 .landing-page-root .plan-card:hover::before {
@@ -73,9 +73,9 @@
 }
 
 .landing-page-root .plan-card.featured {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(99, 102, 241, 0.05) 100%),
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(99, 102, 241, 0.05) 100%),
         rgba(20, 20, 22, 0.7);
-    border-color: rgba(16, 185, 129, 0.25);
+    border-color: rgba(37, 99, 235, 0.25);
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
 }
 
@@ -89,8 +89,8 @@
     letter-spacing: 0.1em;
     text-transform: uppercase;
     color: var(--primary);
-    background: rgba(16, 185, 129, 0.08);
-    border: 1px solid rgba(16, 185, 129, 0.2);
+    background: rgba(37, 99, 235, 0.08);
+    border: 1px solid rgba(37, 99, 235, 0.2);
     border-radius: 9999px;
     padding: 0.3rem 0.7rem;
 }
@@ -98,8 +98,8 @@
 .landing-page-root .plan-icon {
     width: 3.25rem;
     height: 3.25rem;
-    background: rgba(16, 185, 129, 0.06);
-    border: 1px solid rgba(16, 185, 129, 0.15);
+    background: rgba(37, 99, 235, 0.06);
+    border: 1px solid rgba(37, 99, 235, 0.15);
     border-radius: 0.75rem;
     display: grid;
     place-items: center;
@@ -259,7 +259,7 @@
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: var(--primary);
-    background: rgba(16, 185, 129, 0.08);
+    background: rgba(37, 99, 235, 0.08);
     text-align: left;
 }
 
@@ -295,7 +295,7 @@ html.light .landing-page-root .billing-toggle button[aria-pressed='true'] {
 
 html:not(.dark) .landing-page-root .plan-card.featured,
 html.light .landing-page-root .plan-card.featured {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.07) 0%, rgba(99, 102, 241, 0.05) 100%), #ffffff;
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.07) 0%, rgba(99, 102, 241, 0.05) 100%), #ffffff;
     box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
 }
 

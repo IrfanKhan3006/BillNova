@@ -4,6 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import {
   generateDocumentNumber,
   computeDocumentTotals,
@@ -22,7 +23,10 @@ const TENANT_HEADER = {
 
 @Injectable()
 export class QuotationsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private fiscalYears: FiscalYearService,
+  ) {}
 
   async list(
     tenantId: string,
@@ -82,6 +86,17 @@ export class QuotationsService {
       throw new BadRequestException('Quotation items are required.');
     }
 
+    // Refuse a document dated into a closed period before anything is
+    // numbered or written. An order and a quotation post nothing to the
+    // ledger today, but they number out of the same counters and convert
+    // into documents that do, so a closed year refuses them too.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'quotation',
+    );
+
+
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId, deletedAt: null },
     });
@@ -101,6 +116,7 @@ export class QuotationsService {
         counterField: 'quotationCounter',
         prefix: tenant.quotationPrefix || 'QT',
         currentCounter: tenant.quotationCounter || 0,
+        seriesType: 'QUOTATION',
       });
 
       const products = await this.loadProducts(tx, tenantId, items);
@@ -155,6 +171,14 @@ export class QuotationsService {
         'This quotation has already become a sales order and can no longer be edited.',
       );
     }
+
+    // Both ends of the move have to be in an open period.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      existing.date,
+      data.date !== undefined ? new Date(data.date) : null,
+      'quotation',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const scalarUpdate: any = {};

@@ -9,10 +9,10 @@
     --bg-surface-card: #18181b;
     --bg-surface-hover: #222227;
     --border-color: rgba(255, 255, 255, 0.08);
-    --border-color-glow: rgba(16, 185, 129, 0.25);
-    --primary: #10b981;
-    --primary-hover: #059669;
-    --primary-glow: rgba(16, 185, 129, 0.15);
+    --border-color-glow: rgba(37, 99, 235, 0.25);
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --primary-glow: rgba(37, 99, 235, 0.15);
     --secondary: #6366f1;
     --text-primary: #f4f4f5;
     --text-secondary: #a1a1aa;
@@ -109,13 +109,13 @@
 .landing-page-root .btn-primary {
     background-color: var(--primary);
     color: #09090b;
-    box-shadow: 0 4px 20px rgba(16, 185, 129, 0.25);
+    box-shadow: 0 4px 20px rgba(37, 99, 235, 0.25);
 }
 
 .landing-page-root .btn-primary:hover {
     background-color: var(--primary-hover);
     transform: translateY(-2px);
-    box-shadow: 0 6px 25px rgba(16, 185, 129, 0.4);
+    box-shadow: 0 6px 25px rgba(37, 99, 235, 0.4);
 }
 
 .landing-page-root .btn-secondary {
@@ -148,7 +148,7 @@
 }
 
 .landing-page-root .emerald-text {
-    background: linear-gradient(135deg, var(--primary) 30%, #6ee7b7 100%);
+    background: linear-gradient(135deg, var(--primary) 30%, #93c5fd 100%);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -173,7 +173,9 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 1.5rem;
     height: 4.5rem;
+    flex-wrap: nowrap;
 }
 
 .landing-page-root .logo {
@@ -207,8 +209,17 @@
 
 .landing-page-root .nav-links {
     display: flex;
-    gap: 2rem;
+    gap: 1.5rem;
     list-style: none;
+    align-items: center;
+    flex-wrap: nowrap;
+    min-width: 0;
+}
+
+/* A label like "Dashboard Preview" must stay on one line; the row scales down
+   instead of breaking, which is what made the header look broken. */
+.landing-page-root .nav-links li {
+    white-space: nowrap;
 }
 
 .landing-page-root .nav-links a {
@@ -226,7 +237,26 @@
 .landing-page-root .nav-actions {
     display: flex;
     align-items: center;
-    gap: 1rem;
+    gap: 0.75rem;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+/* Between the mobile breakpoint and a roomy laptop the row is tight, so the
+   links shrink rather than wrap. */
+@media (min-width: 769px) and (max-width: 1180px) {
+    .landing-page-root .nav-links {
+        gap: 1rem;
+    }
+
+    .landing-page-root .nav-links a {
+        font-size: 0.8rem;
+    }
+
+    .landing-page-root .nav-actions .btn {
+        padding: 0.45rem 0.7rem !important;
+        font-size: 0.78rem !important;
+    }
 }
 
 .landing-page-root .mobile-menu-btn {
@@ -256,8 +286,8 @@
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    background: rgba(16, 185, 129, 0.08);
-    border: 1px solid rgba(16, 185, 129, 0.2);
+    background: rgba(37, 99, 235, 0.08);
+    border: 1px solid rgba(37, 99, 235, 0.2);
     color: var(--primary);
     padding: 0.35rem 0.85rem;
     border-radius: 9999px;
@@ -331,7 +361,7 @@
 ------------------------------------------------------------- */
 .landing-page-root .simulator-widget {
     border: 1px solid var(--border-color-glow);
-    box-shadow: 0 10px 40px rgba(16, 185, 129, 0.05);
+    box-shadow: 0 10px 40px rgba(37, 99, 235, 0.05);
     position: relative;
 }
 
@@ -418,7 +448,7 @@
     top: 4px;
     bottom: 4px;
     background: var(--primary-glow);
-    border: 1px solid rgba(16, 185, 129, 0.3);
+    border: 1px solid rgba(37, 99, 235, 0.3);
     color: var(--primary);
     padding: 0 0.5rem;
     border-radius: 0.35rem;
@@ -600,9 +630,9 @@
 
 .landing-page-root .feature-card:hover {
     transform: translateY(-5px);
-    border-color: rgba(16, 185, 129, 0.3);
+    border-color: rgba(37, 99, 235, 0.3);
     background: rgba(20, 20, 22, 0.9);
-    box-shadow: 0 10px 30px rgba(16, 185, 129, 0.05);
+    box-shadow: 0 10px 30px rgba(37, 99, 235, 0.05);
 }
 
 .landing-page-root .feature-card:hover::before {
@@ -613,8 +643,8 @@
 .landing-page-root .feature-icon-wrapper {
     width: 3.25rem;
     height: 3.25rem;
-    background: rgba(16, 185, 129, 0.06);
-    border: 1px solid rgba(16, 185, 129, 0.15);
+    background: rgba(37, 99, 235, 0.06);
+    border: 1px solid rgba(37, 99, 235, 0.15);
     border-radius: 0.75rem;
     display: flex;
     align-items: center;
@@ -729,7 +759,7 @@
 .landing-page-root .mock-nav-item.active {
     background: var(--primary-glow);
     color: var(--primary);
-    border: 1px solid rgba(16, 185, 129, 0.15);
+    border: 1px solid rgba(37, 99, 235, 0.15);
 }
 
 .landing-page-root .mock-main {
@@ -829,7 +859,7 @@
 }
 
 .landing-page-root .mock-badge-success {
-    background: rgba(16, 185, 129, 0.1);
+    background: rgba(37, 99, 235, 0.1);
     color: var(--primary);
 }
 
@@ -913,8 +943,8 @@
 }
 
 .landing-page-root .cta-box {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(99, 102, 241, 0.05) 100%);
-    border: 1px solid rgba(16, 185, 129, 0.2);
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(99, 102, 241, 0.05) 100%);
+    border: 1px solid rgba(37, 99, 235, 0.2);
     border-radius: 2rem;
     padding: 4rem 2rem;
     text-align: center;
@@ -957,18 +987,24 @@
    FOOTER
 ------------------------------------------------------------- */
 .landing-page-root footer {
-    border-top: 1px solid var(--border-color);
-    background: #060608;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    background: #0f172a;
     padding: 4rem 0 2rem 0;
     font-size: 0.85rem;
-    color: var(--text-secondary);
+    color: #cbd5e1;
+}
+
+.landing-page-root footer .logo-text,
+.landing-page-root footer h4 {
+    color: #ffffff;
 }
 
 .landing-page-root .footer-grid {
     display: grid;
-    grid-template-columns: 1.5fr repeat(3, 1fr);
-    gap: 4rem;
+    grid-template-columns: 1.6fr 1fr 1fr 1.3fr;
+    gap: 3rem;
     margin-bottom: 3rem;
+    align-items: start;
 }
 
 .landing-page-root .footer-logo-desc {
@@ -978,8 +1014,86 @@
 }
 
 .landing-page-root .footer-logo-desc p {
-    color: var(--text-muted);
-    max-width: 250px;
+    color: #94a3b8;
+    max-width: 260px;
+    line-height: 1.7;
+}
+
+.landing-page-root .footer-socials {
+    display: flex;
+    gap: 0.6rem;
+    margin-top: 0.25rem;
+}
+
+.landing-page-root .footer-socials a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.1rem;
+    height: 2.1rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    transition: var(--transition);
+}
+
+.landing-page-root .footer-socials a:hover {
+    background: var(--primary);
+    color: #ffffff;
+}
+
+.landing-page-root .footer-socials svg {
+    width: 1rem;
+    height: 1rem;
+}
+
+/* Fourth column: the "Get in Touch" card from the reference. */
+.landing-page-root .footer-contact-card {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 0.9rem;
+    padding: 1.5rem;
+}
+
+.landing-page-root .footer-contact-card h4 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    color: #ffffff;
+    margin-bottom: 1rem;
+}
+
+.landing-page-root .footer-mail {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: #cbd5e1;
+    text-decoration: none;
+    font-size: 0.85rem;
+    margin-bottom: 1.25rem;
+    transition: var(--transition);
+}
+
+.landing-page-root .footer-mail:hover {
+    color: #ffffff;
+}
+
+.landing-page-root .footer-mail svg {
+    width: 1rem;
+    height: 1rem;
+    color: var(--primary);
+    flex-shrink: 0;
+}
+
+.landing-page-root .footer-trial-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 0.6rem 1rem !important;
+    font-size: 0.83rem !important;
+}
+
+.landing-page-root .footer-trial-btn svg {
+    width: 0.95rem;
+    height: 0.95rem;
 }
 
 .landing-page-root .footer-column h4 {
@@ -997,7 +1111,7 @@
 }
 
 .landing-page-root .footer-column ul a {
-    color: var(--text-secondary);
+    color: #cbd5e1;
     text-decoration: none;
     transition: var(--transition);
 }
@@ -1007,12 +1121,22 @@
 }
 
 .landing-page-root .footer-bottom {
-    border-top: 1px solid var(--border-color);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
     padding-top: 2rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    color: var(--text-muted);
+    gap: 1rem;
+    flex-wrap: wrap;
+    color: #94a3b8;
+    font-size: 0.8rem;
+}
+
+.landing-page-root .footer-credit {
+    margin-top: 1.25rem;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 0.8rem;
 }
 
 /* -------------------------------------------------------------
@@ -1315,10 +1439,10 @@ html.light .landing-page-root {
     --bg-surface-card: #ffffff;
     --bg-surface-hover: #f1f5f9;
     --border-color: #e2e8f0;
-    --border-color-glow: rgba(16, 185, 129, 0.28);
-    --primary: #10b981;
-    --primary-hover: #059669;
-    --primary-glow: rgba(16, 185, 129, 0.12);
+    --border-color-glow: rgba(37, 99, 235, 0.28);
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --primary-glow: rgba(37, 99, 235, 0.12);
     --secondary: #6366f1;
     --text-primary: #09090b;
     --text-secondary: #475569;
@@ -1357,7 +1481,7 @@ html.light .landing-page-root .nav-links a {
 
 html:not(.dark) .landing-page-root .nav-links a:hover,
 html.light .landing-page-root .nav-links a:hover {
-    color: #059669;
+    color: #1d4ed8;
 }
 
 html:not(.dark) .landing-page-root .mobile-menu-btn,
@@ -1375,9 +1499,9 @@ html.light .landing-page-root .gradient-text {
 
 html:not(.dark) .landing-page-root .hero-badge,
 html.light .landing-page-root .hero-badge {
-    background: rgba(16, 185, 129, 0.08);
-    border-color: rgba(16, 185, 129, 0.25);
-    color: #047857;
+    background: rgba(37, 99, 235, 0.08);
+    border-color: rgba(37, 99, 235, 0.25);
+    color: #1e40af;
 }
 
 html:not(.dark) .landing-page-root .stat-item h3,
@@ -1410,8 +1534,8 @@ html.light .landing-page-root .glass-card {
 html:not(.dark) .landing-page-root .simulator-widget,
 html.light .landing-page-root .simulator-widget {
     background: #ffffff;
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    box-shadow: 0 15px 35px -5px rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(37, 99, 235, 0.35);
+    box-shadow: 0 15px 35px -5px rgba(37, 99, 235, 0.08);
 }
 
 html:not(.dark) .landing-page-root .sim-title,
@@ -1440,8 +1564,8 @@ html.light .landing-page-root .sim-input {
 html:not(.dark) .landing-page-root .sim-input:focus,
 html.light .landing-page-root .sim-input:focus {
     background: #ffffff;
-    border-color: #10b981;
-    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
 }
 
 html:not(.dark) .landing-page-root .sim-item-row,
@@ -1458,9 +1582,9 @@ html.light .landing-page-root .btn-add-item {
 
 html:not(.dark) .landing-page-root .btn-add-item:hover,
 html.light .landing-page-root .btn-add-item:hover {
-    border-color: #10b981;
-    color: #047857;
-    background: rgba(16, 185, 129, 0.08);
+    border-color: #2563eb;
+    color: #1e40af;
+    background: rgba(37, 99, 235, 0.08);
 }
 
 html:not(.dark) .landing-page-root .calc-row,
@@ -1494,8 +1618,8 @@ html.light .landing-page-root .feature-card {
 html:not(.dark) .landing-page-root .feature-card:hover,
 html.light .landing-page-root .feature-card:hover {
     background: #ffffff;
-    border-color: rgba(16, 185, 129, 0.4);
-    box-shadow: 0 12px 30px -5px rgba(16, 185, 129, 0.12);
+    border-color: rgba(37, 99, 235, 0.4);
+    box-shadow: 0 12px 30px -5px rgba(37, 99, 235, 0.12);
 }
 
 html:not(.dark) .landing-page-root .feature-card h3,
@@ -1554,9 +1678,9 @@ html.light .landing-page-root .mock-nav-item:hover {
 
 html:not(.dark) .landing-page-root .mock-nav-item.active,
 html.light .landing-page-root .mock-nav-item.active {
-    background: rgba(16, 185, 129, 0.1);
-    color: #047857;
-    border: 1px solid rgba(16, 185, 129, 0.25);
+    background: rgba(37, 99, 235, 0.1);
+    color: #1e40af;
+    border: 1px solid rgba(37, 99, 235, 0.25);
 }
 
 html:not(.dark) .landing-page-root .mock-header h4,
@@ -1628,7 +1752,7 @@ html.light .landing-page-root .faq-answer {
 
 html:not(.dark) .landing-page-root .cta-box,
 html.light .landing-page-root .cta-box {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(99, 102, 241, 0.06) 100%);
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(99, 102, 241, 0.06) 100%);
     border: 1px solid #e2e8f0;
     box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.06);
 }
@@ -1643,42 +1767,12 @@ html.light .landing-page-root .cta-box p {
     color: #475569;
 }
 
-html:not(.dark) .landing-page-root footer,
-html.light .landing-page-root footer {
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
-    color: #475569;
-}
-
-html:not(.dark) .landing-page-root footer .logo-text,
-html.light .landing-page-root footer .logo-text {
-    color: #09090b;
-}
-
-html:not(.dark) .landing-page-root .footer-logo-desc p,
-html.light .landing-page-root .footer-logo-desc p {
-    color: #64748b;
-}
-
-html:not(.dark) .landing-page-root .footer-column h4,
-html.light .landing-page-root .footer-column h4 {
-    color: #09090b;
-}
-
-html:not(.dark) .landing-page-root .footer-column ul a,
-html.light .landing-page-root .footer-column ul a {
-    color: #475569;
-}
-
-html:not(.dark) .landing-page-root .footer-column ul a:hover,
-html.light .landing-page-root .footer-column ul a:hover {
-    color: #059669;
-}
-
-html:not(.dark) .landing-page-root .footer-bottom,
-html.light .landing-page-root .footer-bottom {
-    border-top: 1px solid #e2e8f0;
-    color: #64748b;
+/* The footer is a navy band in BOTH themes, as in the reference design, so
+   light mode keeps the dark surface and only the logo mark is inverted. */
+html:not(.dark) .landing-page-root footer .logo-box,
+html.light .landing-page-root .landing-page-root footer .logo-box {
+    background: #ffffff;
+    color: #0f172a;
 }
 
 html:not(.dark) .landing-page-root .modal-actions,
@@ -1758,5 +1852,150 @@ html.light .landing-page-root .modal-actions-title {
         inset: 4.5rem 0 0 0;
         background: rgba(0, 0, 0, 0.5);
         z-index: 99;
+    }
+}
+
+/* -------------------------------------------------------------
+   HOW IT WORKS  —  three numbered steps between the feature grid
+   and the dashboard peek.
+------------------------------------------------------------- */
+.landing-page-root .how-section {
+    padding: 6rem 0;
+    position: relative;
+}
+
+.landing-page-root .how-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.5rem;
+    margin-top: 3rem;
+}
+
+.landing-page-root .how-card {
+    padding: 2rem 1.75rem;
+    text-align: left;
+    position: relative;
+}
+
+.landing-page-root .how-step {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 999px;
+    background: var(--primary);
+    color: #ffffff;
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.1rem;
+    margin-bottom: 1.25rem;
+}
+
+.landing-page-root .how-card h3 {
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    font-weight: 700;
+    margin-bottom: 0.5rem;
+    color: var(--text-primary);
+}
+
+.landing-page-root .how-card p {
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    line-height: 1.65;
+}
+
+.landing-page-root .how-cta {
+    display: flex;
+    justify-content: center;
+    margin-top: 2.5rem;
+}
+
+/* Arrows between the steps, on screens wide enough to show all three. */
+@media (min-width: 981px) {
+    .landing-page-root .how-card:not(:last-child)::after {
+        content: '→';
+        position: absolute;
+        right: -1.1rem;
+        top: 2.4rem;
+        color: var(--primary);
+        font-size: 1.1rem;
+        opacity: 0.55;
+    }
+}
+
+/* -------------------------------------------------------------
+   TESTIMONIALS
+------------------------------------------------------------- */
+.landing-page-root .testimonials-section {
+    padding: 6rem 0;
+}
+
+.landing-page-root .testimonials-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.5rem;
+    margin-top: 3rem;
+}
+
+.landing-page-root .testimonial-card {
+    padding: 2rem 1.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.landing-page-root .testimonial-stars {
+    color: #f59e0b;
+    letter-spacing: 0.15em;
+    font-size: 0.85rem;
+}
+
+.landing-page-root .testimonial-quote {
+    font-size: 0.95rem;
+    line-height: 1.7;
+    color: var(--text-secondary);
+    flex: 1;
+}
+
+.landing-page-root .testimonial-person {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    border-top: 1px solid var(--border-color);
+    padding-top: 1rem;
+}
+
+.landing-page-root .testimonial-avatar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 999px;
+    background: var(--primary-glow);
+    border: 1px solid var(--border-color-glow);
+    color: var(--primary);
+    font-family: var(--font-display);
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+.landing-page-root .testimonial-person strong {
+    display: block;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+}
+
+.landing-page-root .testimonial-person span {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+@media (max-width: 980px) {
+    .landing-page-root .how-grid,
+    .landing-page-root .testimonials-grid {
+        grid-template-columns: 1fr;
     }
 }

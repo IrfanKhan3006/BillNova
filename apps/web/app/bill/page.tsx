@@ -217,7 +217,7 @@ export default function PublicBillPage() {
               <thead>
                 <tr className="border-b border-zinc-200 text-[10px] uppercase tracking-wider text-zinc-500">
                   <th className="pb-2 pr-2 font-bold">#</th>
-                  <th className="pb-2 pr-2 font-bold">Item</th>
+                  <th className="pb-2 pr-2 font-bold">{partyLabels(bill.tenant).isClinic ? partyLabels(bill.tenant).lineItem : 'Item'}</th>
                   <th className="pb-2 pr-2 text-right font-bold">Qty</th>
                   <th className="pb-2 pr-2 text-right font-bold">Rate</th>
                   <th className="pb-2 pr-2 text-right font-bold">GST %</th>

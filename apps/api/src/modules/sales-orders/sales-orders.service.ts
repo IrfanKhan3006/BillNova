@@ -4,6 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import {
   generateDocumentNumber,
@@ -26,6 +27,7 @@ export class SalesOrdersService {
   constructor(
     private prisma: PrismaService,
     private invoicesService: InvoicesService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(
@@ -276,6 +278,14 @@ export class SalesOrdersService {
       );
     }
 
+    // Both ends of the move have to be in an open period.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      existing.date,
+      data.date !== undefined ? new Date(data.date) : null,
+      'sales order',
+    );
+
     return this.prisma.$transaction(async (tx) => {
       const scalarUpdate: any = {};
 
@@ -415,6 +425,14 @@ export class SalesOrdersService {
     data: any,
     createdById?: string,
   ) {
+    // Refuse a document dated into a closed period before anything is
+    // numbered or written.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'sales order',
+    );
+
     const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) {
       throw new NotFoundException('Tenant profile not found.');
@@ -426,6 +444,7 @@ export class SalesOrdersService {
       counterField: 'salesOrderCounter',
       prefix: tenant.salesOrderPrefix || 'SO',
       currentCounter: tenant.salesOrderCounter || 0,
+      seriesType: 'SALES_ORDER',
     });
 
     const products = await this.loadProducts(tx, tenantId, data.items);

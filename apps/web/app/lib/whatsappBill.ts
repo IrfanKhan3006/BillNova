@@ -51,7 +51,7 @@ export function toWhatsAppNumber(raw?: string | null): string | null {
 
 // No thousands separator — matches the plain "1798/-" style of the message.
 const formatAmount = (val: number) => {
-  const num = val || 0;
+  const num = Number(val) || 0;
   return Number.isInteger(num) ? String(num) : num.toFixed(2);
 };
 

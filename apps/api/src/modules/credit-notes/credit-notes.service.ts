@@ -1,9 +1,12 @@
+import { compare, sum } from '@billnova/billing-engine';
+
 import {
   Injectable,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import {
   generateDocumentNumber,
   computeDocumentTotals,
@@ -31,7 +34,10 @@ const TENANT_HEADER = {
  */
 @Injectable()
 export class CreditNotesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private fiscalYears: FiscalYearService,
+  ) {}
 
   async list(
     tenantId: string,
@@ -226,6 +232,10 @@ export class CreditNotesService {
       throw new BadRequestException('This credit note is already cancelled.');
     }
 
+    // Cancelling reverses stock and the customer's balance, so it is a write
+    // into the note's own period.
+    await this.fiscalYears.assertPeriodOpen(tenantId, note.date, 'credit note');
+
     return this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
 
@@ -239,20 +249,20 @@ export class CreditNotesService {
           data: { outstandingBalance: { increment: note.totalAmount } },
         });
 
-        if (note.invoiceId && note.appliedToInvoice > 0) {
+        if (note.invoiceId && compare(note.appliedToInvoice, 0) > 0) {
           const invoice = await tx.invoice.findUnique({
             where: { id: note.invoiceId },
           });
 
           if (invoice) {
-            const amountDue = invoice.amountDue + note.appliedToInvoice;
+            const amountDue = sum(invoice.amountDue, note.appliedToInvoice);
             await tx.invoice.update({
               where: { id: invoice.id },
               data: {
                 amountDue,
                 status:
-                  invoice.status === 'PAID' && amountDue > 0
-                    ? invoice.amountPaid > 0
+                  invoice.status === 'PAID' && compare(amountDue, 0) > 0
+                    ? compare(invoice.amountPaid, 0) > 0
                       ? 'PARTIALLY_PAID'
                       : 'SENT'
                     : invoice.status,
@@ -287,6 +297,14 @@ export class CreditNotesService {
         'Only a draft credit note can be edited. Cancel it and raise a new one instead.',
       );
     }
+
+    // Both ends of the move have to be in an open period.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      existing.date,
+      data.date !== undefined ? new Date(data.date) : null,
+      'credit note',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const scalarUpdate: any = {};
@@ -418,6 +436,15 @@ export class CreditNotesService {
     data: any,
     createdById?: string,
   ) {
+    // Refuse a document dated into a closed period before anything is
+    // numbered or written. This is the single funnel for both the plain create
+    // and the convert-from path, so neither can bypass it.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'credit note',
+    );
+
     const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) {
       throw new NotFoundException('Tenant profile not found.');
@@ -453,6 +480,7 @@ export class CreditNotesService {
       counterField: 'creditNoteCounter',
       prefix: tenant.creditNotePrefix || 'CN',
       currentCounter: tenant.creditNoteCounter || 0,
+      seriesType: 'CREDIT_NOTE',
     });
 
     const products = await this.loadProducts(tx, tenantId, data.items);

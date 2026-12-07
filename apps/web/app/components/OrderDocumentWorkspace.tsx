@@ -152,6 +152,15 @@ const emptyLine = (): LineDraft => ({
   hsnCode: '',
 });
 
+/**
+ * A line quantity may now be fractional (1.5 KG, 0.25 BOX), so it is only
+ * defaulted when it is missing or non-positive -- never rounded up to 1.
+ */
+const normalizeQty = (value: unknown) => {
+  const qty = Number(value);
+  return Number.isFinite(qty) && qty > 0 ? qty : 1;
+};
+
 export const formatCurrency = (amount: number) =>
   new Intl.NumberFormat('en-IN', {
     style: 'currency',
@@ -278,7 +287,7 @@ export default function OrderDocumentWorkspace({
     let subTotal = 0;
     let taxAmount = 0;
     for (const line of lines) {
-      const qty = Math.max(1, Number(line.qty) || 1);
+      const qty = normalizeQty(line.qty);
       const rate = (Number(line.price) || 0) * (1 - (Number(line.discountRate) || 0) / 100);
       const lineSub = rate * qty;
       subTotal += lineSub;
@@ -397,7 +406,7 @@ export default function OrderDocumentWorkspace({
         items: validLines.map((line) => ({
           productId: line.productId || undefined,
           name: line.name.trim() || undefined,
-          qty: Math.max(1, Number(line.qty) || 1),
+          qty: normalizeQty(line.qty),
           price: Number(line.price) || 0,
           taxRate: Number(line.taxRate) || 0,
           discountRate: Number(line.discountRate) || 0,
@@ -904,7 +913,7 @@ export default function OrderDocumentWorkspace({
                       </div>
 
                       {[
-                        { key: 'qty' as const, label: 'Qty', step: '1' },
+                        { key: 'qty' as const, label: 'Qty', step: 'any' },
                         { key: 'price' as const, label: 'Rate', step: '0.01' },
                         { key: 'taxRate' as const, label: 'Tax %', step: '0.01' },
                         { key: 'discountRate' as const, label: 'Disc %', step: '0.01' },
@@ -935,7 +944,7 @@ export default function OrderDocumentWorkspace({
                             {formatCurrency(
                               (Number(line.price) || 0) *
                                 (1 - (Number(line.discountRate) || 0) / 100) *
-                                Math.max(1, Number(line.qty) || 1) *
+                                normalizeQty(line.qty) *
                                 (1 + (Number(line.taxRate) || 0) / 100),
                             )}
                           </span>

@@ -5,14 +5,68 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 
+import {
+  atLeastZero,
+  compare,
+  isZero,
+  min,
+  money,
+  subtract,
+  sum,
+} from '@billnova/billing-engine';
+
+import {
+  ComputedLine,
+  computeDocumentTotals,
+  generateDocumentNumber,
+  loadProductMap,
+  resolveDocumentGst,
+} from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
+import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
+
+/**
+ * Maps a computed line onto the `invoice_items` columns. `description` is
+ * dropped deliberately: the shared line shape carries it for the document
+ * types that store it, and InvoiceItem has no such column.
+ */
+function toInvoiceItemData(line: ComputedLine) {
+  return {
+    productId: line.productId,
+    name: line.name,
+    qty: line.qty,
+    price: line.price,
+    taxRate: line.taxRate,
+    taxAmount: line.taxAmount,
+    discountRate: line.discountRate,
+    discountAmount: line.discountAmount,
+    total: line.total,
+    hsnCode: line.hsnCode,
+
+    // The GST heads. These columns existed and nothing wrote to them, so a
+    // return generated off this data reported every supply as zero-rated.
+    taxableValue: line.taxableValue,
+    cgstRate: line.cgstRate,
+    cgstAmount: line.cgstAmount,
+    sgstRate: line.sgstRate,
+    sgstAmount: line.sgstAmount,
+    igstRate: line.igstRate,
+    igstAmount: line.igstAmount,
+    cessRate: line.cessRate,
+    cessAmount: line.cessAmount,
+    uqc: line.uqc,
+  };
+}
 
 @Injectable()
 export class InvoicesService {
   constructor(
     private prisma: PrismaService,
     private subscriptionService: SubscriptionService,
+    private stock: StockService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(
@@ -250,6 +304,14 @@ export class InvoicesService {
       throw new BadRequestException('Invoice items are required.');
     }
 
+    // A bill dated inside a closed period is refused before any write, so the
+    // books behind a filed return cannot move underneath it (roadmap F4).
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      date ? new Date(date) : new Date(),
+      'invoice',
+    );
+
     return this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.findUnique({
         where: { id: tenantId },
@@ -258,106 +320,97 @@ export class InvoicesService {
         throw new NotFoundException('Tenant profile not found.');
       }
 
+      // 0c. Where the supply went, decided once. CGST+SGST versus IGST
+      // follows from it, and so does the GSTR-1 table the sale lands in.
+      // The supply type is settled below, once the lines are costed: only the
+      // B2C_LARGE threshold needs the invoice value.
+      const gst = resolveDocumentGst({
+        tenant,
+        party: customer,
+        placeOfSupply: data.placeOfSupply ?? null,
+        isExport: Boolean(data.isExport),
+      });
+
       // 1. Calculations
-      let subTotal = 0;
-      let taxAmount = 0;
-      let discountAmount = directDiscount || 0;
+      // Shared with every other document type, so an invoice, the sales order
+      // it came from and a credit note against it all round identically.
+      const products = await loadProductMap(tx, tenantId, items);
+      const totals = computeDocumentTotals(
+        items,
+        (item) => products.get(String(item.productId || '')) || null,
+        directDiscount,
+        'salesPrice',
+        gst.isInterState,
+      );
 
-      const processedItems: any[] = [];
+      const documentGst = gst.withTotal(totals.totalAmount);
 
-      for (const item of items) {
-        const product = item.productId
-          ? await tx.product.findFirst({
-              where: { id: item.productId, tenantId, deletedAt: null },
-            })
-          : null;
+      const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
+        totals;
+      const processedItems = totals.items.map(toInvoiceItemData);
 
-        const price = item.price ?? product?.salesPrice ?? 0;
-        const taxRate = item.taxRate ?? product?.taxRate ?? 0;
-        const discountRate = item.discountRate ?? 0; // percent
-        const qty = item.qty ?? 1;
+      // Stock leaves on the sale, but it is now recorded as an append-only
+      // StockMovement rather than only decremented on the product -- see
+      // StockService and roadmap F3. The movement is written after the
+      // invoice exists, further down, because every movement names the
+      // document that caused it and that needs the invoice's id.
+      //
+      // The conditions are unchanged: only if inventory tracking is enabled
+      // for this business, and `skipStockMovement` is set by the
+      // delivery-challan flow, where the goods already left stock when the
+      // challan was dispatched, so billing them must not deduct the same
+      // quantity a second time.
+      const movesStock = Boolean(tenant.trackInventory) && !data.skipStockMovement;
 
-        const rateAfterDiscount = price * (1 - discountRate / 100);
-        const itemSubTotal = rateAfterDiscount * qty;
-        const itemTaxAmount = itemSubTotal * (taxRate / 100);
-        const itemTotal = itemSubTotal + itemTaxAmount;
-        const itemDiscountAmount = price * (discountRate / 100) * qty;
-
-        subTotal += itemSubTotal;
-        taxAmount += itemTaxAmount;
-        discountAmount += itemDiscountAmount;
-
-        processedItems.push({
-          productId: item.productId || null,
-          name: item.name || product?.name || 'Item',
-          qty,
-          price,
-          taxRate,
-          taxAmount: itemTaxAmount,
-          discountRate,
-          discountAmount: itemDiscountAmount,
-          total: itemTotal,
-          hsnCode: item.hsnCode || product?.hsnCode || null,
-        });
-
-        // Deduct from stock only if inventory tracking is enabled for this
-        // business. `skipStockMovement` is set by the delivery-challan flow:
-        // the goods already left stock when the challan was dispatched, so
-        // billing them must not deduct the same quantity a second time.
-        if (
-          product &&
-          tenant.trackInventory &&
-          !product.isService &&
-          !data.skipStockMovement
-        ) {
-          await tx.product.update({
-            where: { id: product.id },
-            data: { stock: { decrement: qty } },
-          });
-        }
-      }
-
-      // Round off grand total to nearest rupee (< 50 paise down, >= 50 paise up)
-      const totalAmount = Math.round(subTotal + taxAmount);
-      const initialPaid = Math.min(
+      const initialPaid = min(
         totalAmount,
-        Math.max(0, Number(data.amountPaid ?? data.advanceAmount ?? 0)),
+        atLeastZero(data.amountPaid ?? data.advanceAmount ?? 0),
       );
       const amountPaid = initialPaid;
-      const amountDue = Math.max(0, totalAmount - amountPaid);
+      const amountDue = atLeastZero(subtract(totalAmount, amountPaid));
 
       // Determine if advance bill
       const isAdvance = Boolean(
         data.isAdvance ||
-        (Number(data.advanceAmount ?? 0) > 0 && amountDue > 0)
+        (compare(data.advanceAmount ?? 0, 0) > 0 && compare(amountDue, 0) > 0)
       );
 
-      // 2. Generate Invoice Number (Dedicated advancePrefix sequence or standard invoicePrefix)
-      let invoiceNumber: string;
-      if (isAdvance) {
-        const nextCounter = (tenant.advanceCounter || 0) + 1;
-        const formattedCounter = String(nextCounter).padStart(5, '0');
-        invoiceNumber = `${tenant.advancePrefix || 'ADV'}-${formattedCounter}`;
-        await tx.tenant.update({
-          where: { id: tenantId },
-          data: { advanceCounter: nextCounter },
-        });
-      } else {
-        const nextCounter = tenant.invoiceCounter + 1;
-        const formattedCounter = String(nextCounter).padStart(5, '0');
-        invoiceNumber = `${tenant.invoicePrefix || 'INV'}-${formattedCounter}`;
-        await tx.tenant.update({
-          where: { id: tenantId },
-          data: { invoiceCounter: nextCounter },
-        });
-      }
+      // 2. Generate the bill number. An advance bill draws from its own
+      // series so the two sequences stay independent.
+      //
+      // This used to be `counter + 1` inline, with no check that the number
+      // was free -- and `invoiceNumber` is unique per tenant, so a bill
+      // imported or numbered by hand turned the next create into a 500. The
+      // shared helper checks, and prefers `number_series` where the tenant has
+      // one.
+      const { documentNumber: invoiceNumber } = await generateDocumentNumber(
+        tx,
+        tenantId,
+        isAdvance
+          ? {
+              delegate: tx.invoice,
+              numberField: 'invoiceNumber',
+              counterField: 'advanceCounter',
+              prefix: tenant.advancePrefix || 'ADV',
+              currentCounter: tenant.advanceCounter || 0,
+              seriesType: 'ADVANCE',
+            }
+          : {
+              delegate: tx.invoice,
+              numberField: 'invoiceNumber',
+              counterField: 'invoiceCounter',
+              prefix: tenant.invoicePrefix || 'INV',
+              currentCounter: tenant.invoiceCounter || 0,
+              seriesType: 'INVOICE',
+            },
+      );
 
       // Determine final invoice status
       let finalStatus = status || 'SENT';
       if (finalStatus !== 'DRAFT' && finalStatus !== 'VOID') {
-        if (amountDue === 0 && totalAmount > 0) {
+        if (isZero(amountDue) && compare(totalAmount, 0) > 0) {
           finalStatus = 'PAID';
-        } else if (amountPaid > 0) {
+        } else if (compare(amountPaid, 0) > 0) {
           finalStatus = 'PARTIALLY_PAID';
         } else {
           finalStatus = status || 'SENT';
@@ -394,6 +447,7 @@ export class InvoicesService {
           discountAmount,
           taxAmount,
           subTotal,
+          roundOff,
           totalAmount,
           amountPaid,
           amountDue,
@@ -427,6 +481,12 @@ export class InvoicesService {
           termsOfDelivery,
           vehicleNumber,
 
+          placeOfSupply: documentGst.placeOfSupply,
+          supplyType: documentGst.supplyType,
+          isInterState: documentGst.isInterState,
+          isExport: documentGst.isExport,
+          reverseCharge: Boolean(data.reverseCharge),
+
           items: {
             create: processedItems,
           },
@@ -436,8 +496,32 @@ export class InvoicesService {
         },
       });
 
+      // The goods leaving, recorded on the stock ledger and attributed to the
+      // bill that moved them. Lines come from the created items, so each
+      // movement carries the id of the exact invoice line behind it.
+      if (movesStock) {
+        await this.stock.recordMovements(tx, {
+          tenantId,
+          lines: invoice.items.map((item) => ({
+            productId: item.productId,
+            qty: item.qty,
+            price: item.price,
+            sourceItemId: item.id,
+          })),
+          type: 'SALE',
+          direction: 'OUT',
+          sourceType: 'INVOICE',
+          sourceId: invoice.id,
+          date: invoiceDate,
+          narration: `Sold on ${invoice.invoiceNumber}`,
+          createdById,
+          trackInventory: true,
+          products,
+        });
+      }
+
       // If advance payment was made at invoice creation, record initial Payment
-      if (amountPaid > 0 && !isDraft && !isVoid) {
+      if (compare(amountPaid, 0) > 0 && !isDraft && !isVoid) {
         const validMethods = ['CASH', 'BANK_TRANSFER', 'CARD', 'UPI', 'OTHER'];
         const method = validMethods.includes(data.paymentMethod)
           ? data.paymentMethod
@@ -454,7 +538,7 @@ export class InvoicesService {
             referenceNo: data.paymentReference || 'Advance at Billing',
             notes:
               data.paymentNotes ||
-              (amountDue === 0
+              (isZero(amountDue)
                 ? 'Full payment received at invoice creation'
                 : `Advance payment of ₹${amountPaid} received at invoice creation`),
           },
@@ -487,67 +571,56 @@ export class InvoicesService {
       throw new NotFoundException('Invoice not found.');
     }
 
+    // Both dates are checked: a bill cannot be edited while it sits in a
+    // closed period, and cannot be moved into one either.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      oldInvoice.date,
+      date ? new Date(date) : null,
+      'invoice',
+    );
+
     return this.prisma.$transaction(async (tx) => {
       let subTotal = oldInvoice.subTotal;
       let taxAmount = oldInvoice.taxAmount;
       let discountAmount = oldInvoice.discountAmount;
+      let roundOff = oldInvoice.roundOff;
       let totalAmount = oldInvoice.totalAmount;
       let amountPaid = oldInvoice.amountPaid;
       let finalStatus = oldInvoice.status;
 
       // 1. If items are being updated:
       if (items && Array.isArray(items) && items.length > 0) {
-        subTotal = 0;
-        taxAmount = 0;
-        discountAmount = 0;
-        const processedItems: any[] = [];
+        // The bill's own inter-state flag, not a re-derivation: the supply
+        // happened where it happened, and editing a line does not move it.
+        const products = await loadProductMap(tx, tenantId, items);
+        const totals = computeDocumentTotals(
+          items,
+          (item) => products.get(String(item.productId || '')) || null,
+          data.discountAmount,
+          'salesPrice',
+          oldInvoice.isInterState,
+        );
 
-        for (const item of items) {
-          const product = item.productId
-            ? await tx.product.findFirst({
-                where: { id: item.productId, tenantId, deletedAt: null },
-              })
-            : null;
+        subTotal = money(totals.subTotal);
+        taxAmount = money(totals.taxAmount);
+        discountAmount = money(totals.discountAmount);
+        roundOff = money(totals.roundOff);
+        totalAmount = money(totals.totalAmount);
 
-          const price = item.price ?? product?.salesPrice ?? 0;
-          const taxRate = item.taxRate ?? product?.taxRate ?? 0;
-          const discountRate = item.discountRate ?? 0;
-          const qty = item.qty ?? 1;
+        const processedItems = totals.items.map((line) => ({
+          invoiceId: id,
+          ...toInvoiceItemData(line),
+        }));
 
-          const rateAfterDiscount = price * (1 - discountRate / 100);
-          const itemSubTotal = rateAfterDiscount * qty;
-          const itemTaxAmount = itemSubTotal * (taxRate / 100);
-          const itemTotal = itemSubTotal + itemTaxAmount;
-          const itemDiscountAmount = price * (discountRate / 100) * qty;
-
-          subTotal += itemSubTotal;
-          taxAmount += itemTaxAmount;
-          discountAmount += itemDiscountAmount;
-
-          processedItems.push({
-            invoiceId: id,
-            productId: item.productId || null,
-            name: item.name || product?.name || 'Item',
-            qty,
-            price,
-            taxRate,
-            taxAmount: itemTaxAmount,
-            discountRate,
-            discountAmount: itemDiscountAmount,
-            total: itemTotal,
-            hsnCode: item.hsnCode || product?.hsnCode || null,
-          });
-        }
-
-        totalAmount = Math.round(subTotal + taxAmount);
         await tx.invoiceItem.deleteMany({ where: { invoiceId: id } });
         await tx.invoiceItem.createMany({ data: processedItems });
       }
 
       // 2. If new advance installment is being added:
       if (newAdvanceAmount && Number(newAdvanceAmount) > 0) {
-        const addedAmount = Number(newAdvanceAmount);
-        amountPaid += addedAmount;
+        const addedAmount = money(newAdvanceAmount);
+        amountPaid = sum(amountPaid, addedAmount);
 
         const pCount = (oldInvoice.payments?.length || 0) + 1;
         const ordinal =
@@ -573,23 +646,27 @@ export class InvoicesService {
         });
       }
 
-      const amountDue = Math.max(0, totalAmount - amountPaid);
+      const amountDue = atLeastZero(subtract(totalAmount, amountPaid));
 
       // 3. Status determination
       if (status && status !== oldInvoice.status) {
         finalStatus = status;
       } else {
-        if (amountDue <= 0 && totalAmount > 0) {
+        if (compare(amountDue, 0) <= 0 && compare(totalAmount, 0) > 0) {
           finalStatus = 'PAID';
-        } else if (amountPaid > 0) {
+        } else if (compare(amountPaid, 0) > 0) {
           finalStatus = 'PARTIALLY_PAID';
         }
       }
 
       // 4. Update customer outstanding balance for the net difference
       const oldDue = oldInvoice.amountDue;
-      const netDueDifference = amountDue - oldDue;
-      if (netDueDifference !== 0 && finalStatus !== 'DRAFT' && finalStatus !== 'VOID') {
+      const netDueDifference = subtract(amountDue, oldDue);
+      if (
+        !isZero(netDueDifference) &&
+        finalStatus !== 'DRAFT' &&
+        finalStatus !== 'VOID'
+      ) {
         await tx.customer.update({
           where: { id: oldInvoice.customerId },
           data: { outstandingBalance: { increment: netDueDifference } },
@@ -603,6 +680,7 @@ export class InvoicesService {
           subTotal,
           taxAmount,
           discountAmount,
+          roundOff,
           totalAmount,
           amountPaid,
           amountDue,
@@ -619,7 +697,11 @@ export class InvoicesService {
 
       // 6. If this was an advance bill and it is now 100% settled, auto-generate Final Tax Bill!
       let convertedInvoice: any = null;
-      if (amountDue <= 0 && oldInvoice.isAdvance && !oldInvoice.advanceConverted) {
+      if (
+        compare(amountDue, 0) <= 0 &&
+        oldInvoice.isAdvance &&
+        !oldInvoice.advanceConverted
+      ) {
         convertedInvoice = await this.convertAdvanceInvoiceToFinalBill(
           tx,
           tenantId,
@@ -632,6 +714,64 @@ export class InvoicesService {
       }
 
       return updatedInvoice;
+    });
+  }
+
+  /**
+   * Cancels a bill: it keeps its number (so the sequence stays auditable) but
+   * stops counting anywhere, because every sales query already excludes VOID.
+   *
+   * A bill with money against it is refused. Cancelling it would drop the sale
+   * while its payments stayed in the ledger, and the two reports would never
+   * agree again — a credit note is the instrument for that case.
+   */
+  async cancel(tenantId: string, id: string, reason: string) {
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { id, tenantId, deletedAt: null },
+    });
+
+    if (!invoice) {
+      throw new NotFoundException('Invoice not found.');
+    }
+
+    if (invoice.status === 'VOID') {
+      throw new BadRequestException('This bill is already cancelled.');
+    }
+
+    // Cancelling a bill removes it from the period's figures, so it is a
+    // write into that period and not into today's.
+    await this.fiscalYears.assertPeriodOpen(tenantId, invoice.date, 'invoice');
+
+    if (compare(invoice.amountPaid, 0) > 0) {
+      throw new BadRequestException(
+        'This bill already has a payment against it. Raise a credit note instead of cancelling it.',
+      );
+    }
+
+    if (invoice.advanceConverted) {
+      throw new BadRequestException(
+        'This advance bill has already been converted into a final invoice. Cancel that invoice instead.',
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // A DRAFT never reached the customer's balance, so there is nothing to undo.
+      if (invoice.status !== 'DRAFT' && !isZero(invoice.amountDue)) {
+        await tx.customer.update({
+          where: { id: invoice.customerId },
+          data: { outstandingBalance: { decrement: invoice.amountDue } },
+        });
+      }
+
+      return tx.invoice.update({
+        where: { id },
+        data: {
+          status: 'VOID',
+          amountDue: 0,
+          cancelReason: reason.trim(),
+          cancelledAt: new Date(),
+        },
+      });
     });
   }
 
@@ -684,26 +824,37 @@ export class InvoicesService {
         const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
         if (!tenant) throw new NotFoundException('Business profile not found.');
 
-        if (invoice.isAdvance && !invoice.advanceConverted) {
-          const nextCounter = (tenant.advanceCounter || 0) + 1;
-          invoiceNumber = `${tenant.advancePrefix || 'ADV'}-${String(nextCounter).padStart(5, '0')}`;
-          await tx.tenant.update({
-            where: { id: tenantId },
-            data: { advanceCounter: nextCounter },
-          });
-        } else {
-          const nextCounter = tenant.invoiceCounter + 1;
-          invoiceNumber = `${tenant.invoicePrefix || 'INV'}-${String(nextCounter).padStart(5, '0')}`;
-          await tx.tenant.update({
-            where: { id: tenantId },
-            data: { invoiceCounter: nextCounter },
-          });
-        }
+        const isAdvanceSeries =
+          invoice.isAdvance && !invoice.advanceConverted;
+
+        const renumbered = await generateDocumentNumber(
+          tx,
+          tenantId,
+          isAdvanceSeries
+            ? {
+                delegate: tx.invoice,
+                numberField: 'invoiceNumber',
+                counterField: 'advanceCounter',
+                prefix: tenant.advancePrefix || 'ADV',
+                currentCounter: tenant.advanceCounter || 0,
+                seriesType: 'ADVANCE',
+              }
+            : {
+                delegate: tx.invoice,
+                numberField: 'invoiceNumber',
+                counterField: 'invoiceCounter',
+                prefix: tenant.invoicePrefix || 'INV',
+                currentCounter: tenant.invoiceCounter || 0,
+                seriesType: 'INVOICE',
+              },
+        );
+
+        invoiceNumber = renumbered.documentNumber;
       }
 
       // Re-apply what remove() reverted
       const isActive = invoice.status !== 'DRAFT' && invoice.status !== 'VOID';
-      if (isActive && invoice.amountDue !== 0) {
+      if (isActive && !isZero(invoice.amountDue)) {
         await tx.customer.update({
           where: { id: invoice.customerId },
           data: { outstandingBalance: { increment: invoice.amountDue } },
@@ -751,14 +902,21 @@ export class InvoicesService {
     });
     if (!tenant) return null;
 
-    const nextCounter = tenant.invoiceCounter + 1;
-    const formattedCounter = String(nextCounter).padStart(5, '0');
-    const finalInvoiceNumber = `${tenant.invoicePrefix || 'INV'}-${formattedCounter}`;
-
-    await tx.tenant.update({
-      where: { id: tenantId },
-      data: { invoiceCounter: nextCounter },
-    });
+    // The advance bill is renumbered into the regular series. Through the
+    // shared helper, so the number is checked free and comes from
+    // `number_series` where the tenant has one.
+    const { documentNumber: finalInvoiceNumber } = await generateDocumentNumber(
+      tx,
+      tenantId,
+      {
+        delegate: tx.invoice,
+        numberField: 'invoiceNumber',
+        counterField: 'invoiceCounter',
+        prefix: tenant.invoicePrefix || 'INV',
+        currentCounter: tenant.invoiceCounter || 0,
+        seriesType: 'INVOICE',
+      },
+    );
 
     const previousAdvanceNumber = advanceInvoice.invoiceNumber;
     const finalNotes = advanceInvoice.notes

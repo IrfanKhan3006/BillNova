@@ -774,7 +774,7 @@ export default function BillingPage() {
           items: filteredItems.map((item) => ({
             productId: item.productId || undefined,
             name: item.name,
-            qty: parseInt(item.qty as string, 10) || 0,
+            qty: parseFloat(item.qty as string) || 0,
             price: parseFloat(item.price as string) || 0,
             taxRate: parseFloat(item.taxRate as string) || 0,
             hsnCode: item.hsnCode || undefined,
@@ -852,7 +852,7 @@ export default function BillingPage() {
         items: filteredItems.map((item) => ({
           productId: item.productId || undefined,
           name: item.name,
-          qty: parseInt(item.qty as string, 10) || 0,
+          qty: parseFloat(item.qty as string) || 0,
           price: parseFloat(item.price as string) || 0,
           taxRate: parseFloat(item.taxRate as string) || 0,
           hsnCode: item.hsnCode || undefined,
@@ -1146,7 +1146,7 @@ export default function BillingPage() {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   const renderTemplateModal = () => {
@@ -1326,15 +1326,28 @@ export default function BillingPage() {
                     </span>
                   )}
                   <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                    createdInvoice.status === 'PAID'
+                    createdInvoice.status === 'VOID'
+                      ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                      : createdInvoice.status === 'PAID'
                       ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                       : createdInvoice.status === 'PARTIALLY_PAID'
                       ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                       : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20'
                   }`}>
-                    {createdInvoice.status === 'PARTIALLY_PAID' ? 'Advance Bill (Partially Paid)' : createdInvoice.status === 'PAID' ? 'Completed (Fully Paid)' : 'Payment Pending'}
+                    {createdInvoice.status === 'VOID' ? 'Cancelled' : createdInvoice.status === 'PARTIALLY_PAID' ? 'Advance Bill (Partially Paid)' : createdInvoice.status === 'PAID' ? 'Completed (Fully Paid)' : 'Payment Pending'}
                   </span>
                 </div>
+                {createdInvoice.status === 'VOID' && createdInvoice.cancelReason && (
+                  <p className="mt-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+                    <span className="font-bold uppercase tracking-wider">Cancelled:</span>{' '}
+                    {createdInvoice.cancelReason}
+                    {createdInvoice.cancelledAt && (
+                      <span className="text-rose-300/70">
+                        {' '}— {new Date(createdInvoice.cancelledAt).toLocaleDateString('en-IN')}
+                      </span>
+                    )}
+                  </p>
+                )}
                 <p className="text-zinc-450 text-[11px] text-zinc-500">
                   Invoice Ref: <span className="font-semibold text-zinc-300">{createdInvoice.invoiceNumber}</span>
                   {createdInvoice.convertedFromAdvanceNumber && (
@@ -1785,7 +1798,7 @@ export default function BillingPage() {
                 <thead>
                   <tr className={`uppercase font-bold border-t border-b ${isEmerald ? 'bg-emerald-50 text-emerald-950 border-emerald-200' : isBlue ? 'bg-slate-100 text-slate-850 border-slate-300' : 'bg-zinc-100 text-zinc-700 border-zinc-200'}`}>
                     <th className="py-2.5 px-2 w-8">#</th>
-                    <th className="py-2.5 px-2">Particulars</th>
+                    <th className="py-2.5 px-2">{L.lineItem}</th>
                     <th className="py-2.5 px-2 text-center w-24">HSN/SAC</th>
                     <th className="py-2.5 px-2 text-right">Price</th>
                     <th className="py-2.5 px-2 text-center">Qty</th>
@@ -1987,7 +2000,7 @@ export default function BillingPage() {
                     const groups: Record<string, { taxable: number; taxRate: number; taxAmt: number }> = {};
                     createdInvoice.items.forEach((item: any) => {
                       const hsn = item.hsnCode || 'N/A';
-                      const qty = item.qty || 1;
+                      const qty = Number(item.qty) || 1;
                       const price = item.price || 0;
                       const discRate = item.discountRate || 0;
                       const taxable = (price * (1 - discRate / 100)) * qty;
@@ -2278,7 +2291,7 @@ export default function BillingPage() {
                       {/* Select Product */}
                       <div className="sm:col-span-3">
                         <div className="flex justify-between items-center">
-                          <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">Particulars</label>
+                          <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">{L.lineItem}</label>
                           <button
                             type="button"
                             onClick={() => {
@@ -2376,7 +2389,7 @@ export default function BillingPage() {
                           type="text"
                           value={item.qty}
                           onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, '');
+                            const val = e.target.value.replace(/[^0-9.]/g, '');
                             handleItemChange(idx, 'qty', val);
                           }}
                           className="mt-1.5 block w-full rounded-lg border border-zinc-200 dark:border-zinc-850 bg-white dark:bg-zinc-950 px-3 py-2 text-xs text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500 text-center"
@@ -2528,8 +2541,9 @@ export default function BillingPage() {
                 </button>
               </div>
 
-              {/* Additional Invoice Details - Hidden for Travel & Tourism Businesses */}
-              {user?.tenant?.businessType !== 'SERVICES_TRAVEL' && (
+              {/* Additional Invoice Details — a travel agency and a clinic
+                  have no consignee, dispatch or e-invoice leg to fill in. */}
+              {user?.tenant?.businessType !== 'SERVICES_TRAVEL' && !isClinicBiz && (
                 <div className="border border-zinc-800 bg-zinc-950/40 rounded-xl overflow-hidden mt-6">
                   <div className="px-5 py-3.5 border-b border-zinc-800 bg-zinc-900/40 flex items-center gap-2">
                     <FileText className="h-4 w-4 text-emerald-500" />
@@ -3532,7 +3546,7 @@ export default function BillingPage() {
                       type="text"
                       value={prodForm.stock}
                       onChange={(e) => {
-                        const val = e.target.value.replace(/[^0-9]/g, '');
+                        const val = e.target.value.replace(/[^0-9.]/g, '');
                         setProdForm({ ...prodForm, stock: val as any });
                       }}
                       className="mt-1.5 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"

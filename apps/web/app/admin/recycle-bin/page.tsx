@@ -63,7 +63,7 @@ export default function RecycleBinPage() {
       style: 'currency',
       currency: 'INR',
       maximumFractionDigits: 0,
-    }).format(val);
+    }).format(Number(val) || 0);
 
   const handleRestore = async (tenantId: string, inv: DeletedInvoice) => {
     if (!confirm(`Restore bill ${inv.invoiceNumber}?`)) return;

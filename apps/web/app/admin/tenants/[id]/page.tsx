@@ -139,7 +139,7 @@ export default function TenantDetailPage({ params }: PageProps) {
   }, [id]);
 
   const formatCurrency = (val: number) =>
-    new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val);
+    new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(val) || 0);
 
   // PATCH /admin/tenants/:id and merge the result into the page state.
   const patchTenant = async (payload: Record<string, any>, message: string) => {

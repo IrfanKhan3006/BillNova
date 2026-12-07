@@ -21,3 +21,9 @@ coverage
 .vercel
 .env*
 deploy/
+
+# Agent worktrees (transient, managed by the harness)
+.claude/worktrees/
+
+# deploy gate state (local only)
+.deploy-state/

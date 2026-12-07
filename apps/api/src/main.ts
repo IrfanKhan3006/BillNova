@@ -1,5 +1,9 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+
+import { auditContextMiddleware } from './common/audit/audit-context.middleware';
+import { AuditContextInterceptor } from './common/audit/audit-context.interceptor';
+import { DecimalSerializerInterceptor } from './common/interceptors/decimal-serializer.interceptor';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import compression from 'compression';
 import { json, urlencoded } from 'express';
@@ -9,6 +13,12 @@ import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  // Opens the audit context for the request. First middleware on purpose: an
+  // AsyncLocalStorage scope only covers what runs inside it, so everything that
+  // might write has to be downstream of this. The user is filled in later, by
+  // AuditContextInterceptor, once the JWT guard has run.
+  app.use(auditContextMiddleware);
 
   // Increase payload limit for base64 images (logos, header banners)
   app.use(json({ limit: '50mb' }));
@@ -45,6 +55,17 @@ async function bootstrap() {
       transform: true,
       forbidNonWhitelisted: false,
     }),
+  );
+
+  // Money and quantities are DECIMAL in the database, so Prisma returns
+  // Decimal objects whose toJSON is a string. This keeps every amount in every
+  // response a JSON number, as clients have always received.
+  // The audit interceptor only names the authenticated user in the context the
+  // middleware above opened; the rows themselves are written by the Prisma
+  // client extension, so coverage does not depend on this being registered.
+  app.useGlobalInterceptors(
+    new AuditContextInterceptor(),
+    new DecimalSerializerInterceptor(),
   );
 
   // Swagger

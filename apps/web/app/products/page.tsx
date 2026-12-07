@@ -255,7 +255,7 @@ export default function ProductsPage() {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   return (
@@ -620,8 +620,9 @@ export default function ProductsPage() {
                       <label className="block text-xs font-semibold text-zinc-300">Opening Stock Quantity</label>
                       <input
                         type="number"
+                        step="any"
                         value={productForm.stock}
-                        onChange={(e) => setProductForm({ ...productForm, stock: parseInt(e.target.value) || 0 })}
+                        onChange={(e) => setProductForm({ ...productForm, stock: parseFloat(e.target.value) || 0 })}
                         className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none"
                       />
                     </div>

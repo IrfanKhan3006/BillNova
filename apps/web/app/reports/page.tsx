@@ -69,7 +69,7 @@ export default function ReportsPage() {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-    }).format(val);
+    }).format(Number(val) || 0);
   };
 
   const handlePrint = () => {

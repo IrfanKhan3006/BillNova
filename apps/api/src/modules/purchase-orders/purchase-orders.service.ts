@@ -4,6 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { PurchasesService } from '../purchases/purchases.service';
 import {
   generateDocumentNumber,
@@ -26,6 +27,7 @@ export class PurchaseOrdersService {
   constructor(
     private prisma: PrismaService,
     private purchasesService: PurchasesService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   async list(
@@ -93,6 +95,17 @@ export class PurchaseOrdersService {
       throw new BadRequestException('Purchase order items are required.');
     }
 
+    // Refuse a document dated into a closed period before anything is
+    // numbered or written. An order and a quotation post nothing to the
+    // ledger today, but they number out of the same counters and convert
+    // into documents that do, so a closed year refuses them too.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'purchase order',
+    );
+
+
     return this.prisma.$transaction(async (tx) => {
       const vendorId = await this.resolveVendor(tx, tenantId, data);
 
@@ -107,6 +120,7 @@ export class PurchaseOrdersService {
         counterField: 'purchaseOrderCounter',
         prefix: tenant.purchaseOrderPrefix || 'PO',
         currentCounter: tenant.purchaseOrderCounter || 0,
+        seriesType: 'PURCHASE_ORDER',
       });
 
       const products = await this.loadProducts(tx, tenantId, items);
@@ -263,6 +277,14 @@ export class PurchaseOrdersService {
         'A supplier bill already exists for this purchase order, so it can no longer be edited.',
       );
     }
+
+    // Both ends of the move have to be in an open period.
+    await this.fiscalYears.assertPeriodOpenForEdit(
+      tenantId,
+      existing.date,
+      data.date !== undefined ? new Date(data.date) : null,
+      'purchase order',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const scalarUpdate: any = {};

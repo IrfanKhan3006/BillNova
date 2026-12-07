@@ -4,6 +4,8 @@ import {
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
+import { toNumber } from '@billnova/billing-engine';
+
 import { PrismaService } from '../../database/prisma.service';
 import { TenantPlan } from '@prisma/client';
 
@@ -110,7 +112,7 @@ export class SubscriptionService {
       isExpired,
       planExpiresAt: tenant.planExpiresAt,
       daysRemaining,
-      planPrice: tenant.planPrice || 3000,
+      planPrice: toNumber(tenant.planPrice) || 3000,
       subscriptionPeriod: '1 Year',
       upgradeRequested: tenant.upgradeRequested || false,
       upgradeRequestedAt: tenant.upgradeRequestedAt,

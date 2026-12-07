@@ -32,7 +32,7 @@ model Tenant {
   subscriptionStatus String    @default("TRIAL") // "TRIAL", "ACTIVE", "EXPIRED", "SUSPENDED"
   planExpiresAt      DateTime?
   maxFreeInvoices    Int       @default(7)
-  planPrice          Float     @default(3000)
+  planPrice          Decimal   @default(3000) @db.Decimal(18, 2)
   upgradeRequested   Boolean   @default(false)
   maxUsers           Int       @default(2) // team (USER role) accounts allowed
   upgradeRequestedAt DateTime?
@@ -118,6 +118,10 @@ model Tenant {
   creditNotes       CreditNote[]
   debitNotes        DebitNote[]
   challans          DeliveryChallan[]
+  warehouses        Warehouse[]
+  stockMovements    StockMovement[]
+  numberSeries      NumberSeries[]
+  fiscalYears       FiscalYear[]
 
   @@map("tenants")
 }
@@ -211,10 +215,11 @@ model Customer {
   phone              String?
   address            String?
   gstin              String?
+  stateCode          String? // GST state code; place of supply is derived from it
   notes              String? // free-text comment about this customer
   age                Int? // clinic businesses: patient age
   gender             String? // clinic businesses: "MALE" | "FEMALE" | "OTHER"
-  outstandingBalance Float     @default(0)
+  outstandingBalance Decimal   @default(0) @db.Decimal(18, 2)
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
   deletedAt          DateTime?
@@ -273,11 +278,11 @@ model Product {
   barcode       String?
   hsnCode       String?
   description   String?
-  salesPrice    Float     @default(0)
-  purchasePrice Float     @default(0)
-  taxRate       Float     @default(0) // Tax percentage (e.g. 18 for 18% GST)
+  salesPrice    Decimal   @default(0) @db.Decimal(18, 2)
+  purchasePrice Decimal   @default(0) @db.Decimal(18, 2)
+  taxRate       Decimal   @default(0) // Tax percentage (e.g. 18 for 18% GST) @db.Decimal(9, 4)
   unit          String    @default("PCS") // PCS, BOX, KG, LTR etc.
-  stock         Int       @default(0)
+  stock         Decimal   @default(0) @db.Decimal(18, 4)
   isService     Boolean   @default(false)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -293,6 +298,7 @@ model Product {
   creditNoteItems      CreditNoteItem[]
   debitNoteItems       DebitNoteItem[]
   challanItems         DeliveryChallanItem[]
+  stockMovements       StockMovement[]
 
   @@map("products")
 }
@@ -315,12 +321,17 @@ model Invoice {
   dueDate        DateTime
   createdById    String? // User who created the bill (for per-user analytics)
   status         InvoiceStatus @default(DRAFT)
-  discountAmount Float         @default(0)
-  taxAmount      Float         @default(0)
-  subTotal       Float         @default(0)
-  totalAmount    Float         @default(0)
-  amountPaid     Float         @default(0)
-  amountDue      Float         @default(0)
+  discountAmount Decimal       @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal       @default(0) @db.Decimal(18, 2)
+  subTotal       Decimal       @default(0) @db.Decimal(18, 2)
+  // Rupee-rounding difference, so that
+  // totalAmount == subTotal + taxAmount + roundOff always holds and the
+  // document can be posted as a balanced voucher. See
+  // docs/ACCOUNTING_ROADMAP.md.
+  roundOff       Decimal       @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal       @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal       @default(0) @db.Decimal(18, 2)
+  amountDue      Decimal       @default(0) @db.Decimal(18, 2)
   notes          String?
   shareToken     String?       @unique // public bill link token (/bill?s=<token>)
 
@@ -329,6 +340,10 @@ model Invoice {
   advanceConverted           Boolean @default(false)
   convertedInvoiceId         String?
   convertedFromAdvanceNumber String?
+
+  // Cancellation (status VOID) — why, and when
+  cancelReason String?
+  cancelledAt  DateTime?
 
   // Clinic details (shown only when the tenant's businessType is CLINIC)
   doctorName String?
@@ -363,6 +378,22 @@ model Invoice {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
+  // ─── GST: document level ──────────────────────────────────────────────────
+  // GSTR-1 reports a supply by its place of supply and supply type, and
+  // whether it is intra- or inter-state decides CGST+SGST versus IGST. None of
+  // this is derivable from a single flat tax rate, which is all this schema
+  // carried before. See docs/ACCOUNTING_ROADMAP.md section 3 (F2).
+  //
+  // placeOfSupply: GST state code of the place of supply.
+  // supplyType:    "B2B" | "B2C_SMALL" | "B2C_LARGE" | "EXPORT" | "NIL_RATED" | "EXEMPT"
+  // isInterState:  derived once, from the tenant's state code versus the place
+  //                of supply, so no other layer re-decides it.
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
   tenant      Tenant            @relation(fields: [tenantId], references: [id])
   customer    Customer          @relation(fields: [customerId], references: [id])
   items       InvoiceItem[]
@@ -379,14 +410,30 @@ model InvoiceItem {
   invoiceId      String
   productId      String?
   name           String
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // A GST return needs the taxable value and each tax head split out per line,
+  // not one blended taxAmount. `taxRate` and `taxAmount` are kept as the
+  // rate-slab and the total of the heads below, so existing reads keep working.
+  // uqc is the Unit Quantity Code required by the HSN summary.
+  taxableValue Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  igstRate     Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  cessRate     Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount   Decimal @default(0) @db.Decimal(18, 2)
+  uqc          String?
 
   invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product Product? @relation(fields: [productId], references: [id])
@@ -407,7 +454,7 @@ model Payment {
   tenantId    String
   customerId  String
   invoiceId   String?
-  amount      Float
+  amount      Decimal       @db.Decimal(18, 2)
   date        DateTime      @default(now())
   method      PaymentMethod @default(CASH)
   referenceNo String?
@@ -444,7 +491,7 @@ model Vendor {
   address            String?
   gstin              String?
   stateCode          String?
-  outstandingBalance Float     @default(0)
+  outstandingBalance Decimal   @default(0) @db.Decimal(18, 2)
   bankAccountName    String?
   bankAccountNumber  String?
   bankIfsc           String?
@@ -472,17 +519,35 @@ model PurchaseInvoice {
   createdById    String? // User who recorded the purchase
   dueDate        DateTime?
   status         PurchaseStatus @default(RECEIVED)
-  subTotal       Float          @default(0)
-  taxAmount      Float          @default(0)
-  discountAmount Float          @default(0)
-  totalAmount    Float          @default(0)
-  amountPaid     Float          @default(0)
-  amountDue      Float          @default(0)
+  subTotal       Decimal        @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal        @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal        @default(0) @db.Decimal(18, 2)
+  // See Invoice.roundOff.
+  roundOff       Decimal        @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal        @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal        @default(0) @db.Decimal(18, 2)
+  amountDue      Decimal        @default(0) @db.Decimal(18, 2)
   notes          String?
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
+
+  // ─── GST: document level ──────────────────────────────────────────────────
+  // GSTR-1 reports a supply by its place of supply and supply type, and
+  // whether it is intra- or inter-state decides CGST+SGST versus IGST. None of
+  // this is derivable from a single flat tax rate, which is all this schema
+  // carried before. See docs/ACCOUNTING_ROADMAP.md section 3 (F2).
+  //
+  // placeOfSupply: GST state code of the place of supply.
+  // supplyType:    "B2B" | "B2C_SMALL" | "B2C_LARGE" | "EXPORT" | "NIL_RATED" | "EXEMPT"
+  // isInterState:  derived once, from the tenant's state code versus the place
+  //                of supply, so no other layer re-decides it.
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
 
   tenant     Tenant                @relation(fields: [tenantId], references: [id])
   vendor     Vendor                @relation(fields: [vendorId], references: [id])
@@ -499,14 +564,30 @@ model PurchaseInvoiceItem {
   purchaseInvoiceId String
   productId         String?
   name              String
-  qty               Int     @default(1)
-  price             Float   @default(0)
-  taxRate           Float   @default(0)
-  taxAmount         Float   @default(0)
-  discountRate      Float   @default(0)
-  discountAmount    Float   @default(0)
-  total             Float   @default(0)
+  qty               Decimal @default(1) @db.Decimal(18, 4)
+  price             Decimal @default(0) @db.Decimal(18, 2)
+  taxRate           Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount         Decimal @default(0) @db.Decimal(18, 2)
+  discountRate      Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount    Decimal @default(0) @db.Decimal(18, 2)
+  total             Decimal @default(0) @db.Decimal(18, 2)
   hsnCode           String?
+
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // A GST return needs the taxable value and each tax head split out per line,
+  // not one blended taxAmount. `taxRate` and `taxAmount` are kept as the
+  // rate-slab and the total of the heads below, so existing reads keep working.
+  // uqc is the Unit Quantity Code required by the HSN summary.
+  taxableValue Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate     Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  igstRate     Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount   Decimal @default(0) @db.Decimal(18, 2)
+  cessRate     Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount   Decimal @default(0) @db.Decimal(18, 2)
+  uqc          String?
 
   purchaseInvoice PurchaseInvoice @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Cascade)
   product         Product?        @relation(fields: [productId], references: [id])
@@ -519,7 +600,7 @@ model PurchasePayment {
   tenantId          String
   vendorId          String
   purchaseInvoiceId String?
-  amount            Float
+  amount            Decimal       @db.Decimal(18, 2)
   date              DateTime      @default(now())
   method            PaymentMethod @default(BANK_TRANSFER)
   referenceNo       String?
@@ -616,10 +697,10 @@ model Quotation {
   validUntil      DateTime?
   createdById     String?
   status          QuotationStatus @default(DRAFT)
-  subTotal        Float           @default(0)
-  taxAmount       Float           @default(0)
-  discountAmount  Float           @default(0)
-  totalAmount     Float           @default(0)
+  subTotal        Decimal         @default(0) @db.Decimal(18, 2)
+  taxAmount       Decimal         @default(0) @db.Decimal(18, 2)
+  discountAmount  Decimal         @default(0) @db.Decimal(18, 2)
+  totalAmount     Decimal         @default(0) @db.Decimal(18, 2)
   paymentTerms    String?
   deliveryTerms   String?
   notes           String?
@@ -650,13 +731,13 @@ model QuotationItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
@@ -675,10 +756,10 @@ model SalesOrder {
   expectedDeliveryDate DateTime?
   createdById          String?
   status               SalesOrderStatus @default(DRAFT)
-  subTotal             Float            @default(0)
-  taxAmount            Float            @default(0)
-  discountAmount       Float            @default(0)
-  totalAmount          Float            @default(0)
+  subTotal             Decimal          @default(0) @db.Decimal(18, 2)
+  taxAmount            Decimal          @default(0) @db.Decimal(18, 2)
+  discountAmount       Decimal          @default(0) @db.Decimal(18, 2)
+  totalAmount          Decimal          @default(0) @db.Decimal(18, 2)
   paymentTerms         String?
   deliveryTerms        String?
   notes                String?
@@ -716,14 +797,14 @@ model SalesOrderItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  deliveredQty   Int     @default(0)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  deliveredQty   Decimal @default(0) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
@@ -741,10 +822,10 @@ model PurchaseOrder {
   expectedDeliveryDate DateTime?
   createdById          String?
   status               PurchaseOrderStatus @default(DRAFT)
-  subTotal             Float               @default(0)
-  taxAmount            Float               @default(0)
-  discountAmount       Float               @default(0)
-  totalAmount          Float               @default(0)
+  subTotal             Decimal             @default(0) @db.Decimal(18, 2)
+  taxAmount            Decimal             @default(0) @db.Decimal(18, 2)
+  discountAmount       Decimal             @default(0) @db.Decimal(18, 2)
+  totalAmount          Decimal             @default(0) @db.Decimal(18, 2)
   paymentTerms         String?
   deliveryAddress      String?
   termsAndConditions   String?
@@ -779,14 +860,14 @@ model PurchaseOrderItem {
   productId       String?
   name            String
   description     String?
-  qty             Int     @default(1)
-  receivedQty     Int     @default(0)
-  price           Float   @default(0)
-  taxRate         Float   @default(0)
-  taxAmount       Float   @default(0)
-  discountRate    Float   @default(0)
-  discountAmount  Float   @default(0)
-  total           Float   @default(0)
+  qty             Decimal @default(1) @db.Decimal(18, 4)
+  receivedQty     Decimal @default(0) @db.Decimal(18, 4)
+  price           Decimal @default(0) @db.Decimal(18, 2)
+  taxRate         Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount       Decimal @default(0) @db.Decimal(18, 2)
+  discountRate    Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount  Decimal @default(0) @db.Decimal(18, 2)
+  total           Decimal @default(0) @db.Decimal(18, 2)
   hsnCode         String?
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
@@ -857,10 +938,10 @@ model CreditNote {
   reason           NoteReason       @default(SALES_RETURN)
   reasonNote       String?
 
-  subTotal       Float @default(0)
-  taxAmount      Float @default(0)
-  discountAmount Float @default(0)
-  totalAmount    Float @default(0)
+  subTotal       Decimal @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
   /**
    * GST print reference, snapshotted so it survives the bill being edited.
@@ -879,7 +960,7 @@ model CreditNote {
   /**
    * How much of this note was set against the linked bill's amount due.
    */
-  appliedToInvoice Float   @default(0)
+  appliedToInvoice Decimal @default(0) @db.Decimal(18, 2)
 
   notes      String?
   shareToken String? @unique
@@ -904,13 +985,13 @@ model CreditNoteItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   creditNote CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
@@ -934,10 +1015,10 @@ model DebitNote {
   reason            NoteReason      @default(PURCHASE_RETURN)
   reasonNote        String?
 
-  subTotal       Float @default(0)
-  taxAmount      Float @default(0)
-  discountAmount Float @default(0)
-  totalAmount    Float @default(0)
+  subTotal       Decimal @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
   originalInvoiceNumber String?
   originalInvoiceDate   DateTime?
@@ -949,7 +1030,7 @@ model DebitNote {
 
   stockApplied     Boolean @default(false)
   ledgerApplied    Boolean @default(false)
-  appliedToInvoice Float   @default(0)
+  appliedToInvoice Decimal @default(0) @db.Decimal(18, 2)
 
   notes      String?
   shareToken String? @unique
@@ -974,13 +1055,13 @@ model DebitNoteItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   debitNote DebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
@@ -1007,10 +1088,10 @@ model DeliveryChallan {
    */
   challanType   String        @default("DELIVERY")
 
-  subTotal       Float @default(0)
-  taxAmount      Float @default(0)
-  discountAmount Float @default(0)
-  totalAmount    Float @default(0)
+  subTotal       Decimal @default(0) @db.Decimal(18, 2)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
   // Dispatch details, mirroring the fields the invoice print already carries.
   vehicleNumber     String?
@@ -1054,13 +1135,13 @@ model DeliveryChallanItem {
   productId      String?
   name           String
   description    String?
-  qty            Int     @default(1)
-  price          Float   @default(0)
-  taxRate        Float   @default(0)
-  taxAmount      Float   @default(0)
-  discountRate   Float   @default(0)
-  discountAmount Float   @default(0)
-  total          Float   @default(0)
+  qty            Decimal @default(1) @db.Decimal(18, 4)
+  price          Decimal @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal @default(0) @db.Decimal(9, 4)
+  taxAmount      Decimal @default(0) @db.Decimal(18, 2)
+  discountRate   Decimal @default(0) @db.Decimal(9, 4)
+  discountAmount Decimal @default(0) @db.Decimal(18, 2)
+  total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
 
   challan DeliveryChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)
@@ -1085,4 +1166,230 @@ model EmailOtp {
   @@index([email, purpose])
   @@index([expiresAt])
   @@map("email_otps")
+}
+
+/// Phase 0 / F3: a place stock can sit. Minimal on purpose — warehouses,
+/// transfers and stock journals are Phase 3. What lands now is only the
+/// dimension a movement needs, so movements recorded from today stay usable
+/// once the feature arrives and nothing has to be backfilled.
+///
+/// A movement with no warehouse is "unlocated", which is every movement a
+/// single-location business will ever record.
+model Warehouse {
+  id        String  @id @default(uuid())
+  tenantId  String
+  name      String
+  code      String?
+  address   String?
+  /// The warehouse a document's lines land in when none is named.
+  isDefault Boolean @default(false)
+  isActive  Boolean @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant    Tenant          @relation(fields: [tenantId], references: [id])
+  movements StockMovement[]
+
+  @@unique([tenantId, name])
+  @@map("warehouses")
+}
+
+/// Phase 0 / F3: the stock ledger. Append-only — nothing ever updates or
+/// deletes a row. A mistake is corrected by appending its reverse, exactly as
+/// a posted journal entry is.
+///
+/// Why: `Product.stock` was a single mutable counter, written with
+/// `{ stock: { decrement: qty } }`. Overwriting the previous value destroys
+/// the history, and with it stock valuation, as-on-date stock, batch and
+/// expiry, warehouses, and any hope of tying inventory to the Balance Sheet.
+/// `Product.stock` survives as a *derived cache* — too much of the product
+/// reads it — but it is no longer the source of truth, and
+/// `StockService.recomputeOnHand` rebuilds it from these rows.
+///
+/// See docs/ACCOUNTING_ROADMAP.md section 3 (F3), and
+/// packages/billing-engine/src/stock.ts for the derivations.
+model StockMovement {
+  id       String @id @default(uuid())
+  tenantId String
+
+  productId   String
+  warehouseId String?
+
+  /// Signed, in the product's own unit: positive brings stock in, negative
+  /// takes it out. Signed rather than quantity-plus-direction so that on-hand
+  /// is `sum(quantity)` and no second column can contradict it.
+  quantity Decimal @db.Decimal(18, 4)
+  /// Per-unit value of this movement — cost on the way in, selling price on
+  /// the way out — kept for FIFO or weighted-average valuation in Phase 3.
+  /// Never negative, whatever the sign of the quantity.
+  rate     Decimal @default(0) @db.Decimal(18, 2)
+
+  /// Why the movement happened, not which way it went:
+  /// "OPENING" | "PURCHASE" | "SALE" | "DELIVERY" | "SALES_RETURN" |
+  /// "PURCHASE_RETURN" | "REVERSAL" | "ADJUSTMENT" | "TRANSFER_IN" |
+  /// "TRANSFER_OUT". A string, as `supplyType` and the status fields are, so
+  /// that a new reason does not need a migration.
+  type String
+
+  /// Attribution, and it is not optional: every movement names the document
+  /// that caused it, so any stock figure leads back to its paperwork, and a
+  /// document's effect on stock can be found, reversed, or checked for having
+  /// already been applied — which is what the `skipStockMovement` flag on the
+  /// challan-to-invoice path currently has to be told out of band.
+  ///
+  /// sourceType: "INVOICE" | "PURCHASE_INVOICE" | "DELIVERY_CHALLAN" |
+  /// "CREDIT_NOTE" | "DEBIT_NOTE" | "STOCK_ADJUSTMENT" | "OPENING_BALANCE".
+  /// No foreign key, because the one column points at several tables; the
+  /// services only ever write an id they have just read or created.
+  sourceType   String
+  sourceId     String
+  /// The line this came from, where the source document has line items, so a
+  /// movement can be traced to a single row of a bill.
+  sourceItemId String?
+
+  /// Optional inventory dimensions. Nothing writes them yet; they exist now
+  /// so Phase 3 does not have to rewrite the table.
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
+
+  /// When the goods physically moved — the document's date, which is not
+  /// always when the row was written. As-on-date stock reads this.
+  date      DateTime @default(now())
+  narration String?
+
+  createdById String?
+  /// No `updatedAt` and no `deletedAt`: this table is append-only by design.
+  createdAt   DateTime @default(now())
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  product   Product    @relation(fields: [productId], references: [id])
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id])
+
+  /// On-hand for one product, and the per-tenant stock report.
+  @@index([tenantId, productId, date])
+  /// "What did this document do to stock?", and the idempotency check.
+  @@index([tenantId, sourceType, sourceId])
+  @@index([tenantId, warehouseId, productId])
+  @@map("stock_movements")
+}
+
+/// Per-tenant document numbering.
+///
+/// Replaces the nine prefix/counter column pairs on Tenant, which did not
+/// scale to the voucher types Phase 1 adds, hardcoded a 5-digit pad and a "-"
+/// separator, and had no fiscal-year reset -- an Indian business normally
+/// restarts its invoice series each April.
+///
+/// The old columns are deliberately NOT removed: live tenants still number
+/// from them, and the allocator falls back to them for any tenant without a
+/// series row. They can go once every tenant has been seeded.
+///
+/// `nextNumber` is allocated with a single atomic UPDATE ... RETURNING rather
+/// than the previous read-count-then-write loop, which could hand the same
+/// number to two concurrent requests.
+model NumberSeries {
+  id            String  @id @default(uuid())
+  tenantId      String
+  /// "INVOICE" | "ADVANCE" | "PURCHASE" | "QUOTATION" | "SALES_ORDER" |
+  /// "PURCHASE_ORDER" | "CREDIT_NOTE" | "DEBIT_NOTE" | "CHALLAN" | "JOURNAL" |
+  /// "CONTRA" | "RECEIPT" | "PAYMENT"
+  documentType  String
+  prefix        String
+  separator     String  @default("-")
+  padding       Int     @default(5)
+  nextNumber    Int     @default(1)
+  /// Null means one continuous series. Set to restart numbering each fiscal
+  /// year; the id is kept loose rather than a relation so this model does not
+  /// depend on FiscalYear landing first.
+  fiscalYearId  String?
+  resetAnnually Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, documentType, fiscalYearId])
+  @@index([tenantId])
+  @@map("number_series")
+}
+
+/// An accounting period for one tenant. Indian fiscal years run 1 April to
+/// 31 March and are named by both calendar years they span ("2026-27").
+///
+/// Closing a year (`isClosed`) refuses writes to documents dated inside it;
+/// corrections are then made by reversal in an open period, or by a deliberate
+/// reopen. Dates are stored at midnight UTC and both ends are inclusive, so a
+/// year ending 31 March owns the whole of 31 March.
+model FiscalYear {
+  id        String   @id @default(uuid())
+  tenantId  String
+  name      String // "2026-27"
+  startDate DateTime // 1 April, midnight UTC
+  endDate   DateTime // 31 March, midnight UTC, inclusive
+
+  isClosed   Boolean   @default(false)
+  closedAt   DateTime?
+  closedById String? // the user who closed it; not a relation, see AuditLog
+  closeNote  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  // One fiscal year per start date per tenant. Postgres cannot express
+  // "no two periods overlap" as a constraint, so the resolver sorts by start
+  // date and takes the first match rather than depending on row order.
+  @@unique([tenantId, startDate])
+  @@unique([tenantId, name])
+  @@index([tenantId, startDate, endDate])
+  @@map("fiscal_years")
+}
+
+/// Append-only record of every write that passed through the Prisma client.
+///
+/// Written by a Prisma client extension (`apps/api/src/common/audit`), not by
+/// each module, so a new module is covered without remembering to log.
+/// There is deliberately NO update or delete path for this model anywhere in
+/// the codebase -- an audit trail that can be rewritten is not one.
+///
+/// `tenantId` and `userId` are plain columns, not relations, on purpose: the
+/// log must outlive the tenant or user it refers to, and a foreign key with a
+/// cascade would delete exactly the evidence of the deletion. They are also
+/// null for writes made outside a request (migrations, scripts, backfills).
+model AuditLog {
+  id String @id @default(uuid())
+
+  tenantId String?
+  userId   String?
+
+  action     String // "CREATE" | "UPDATE" | "DELETE" | "SOFT_DELETE" | "RESTORE"
+  entityType String // Prisma model name, e.g. "Invoice"
+  entityId   String? // null for createMany/updateMany/deleteMany, which report only a count
+
+  // Snapshots, as JSON. `before` is a best-effort read taken immediately before
+  // the write; `after` is what the write returned; `changes` lists only the
+  // fields whose value differs, which is what a reviewer actually reads.
+  before  Json?
+  after   Json?
+  changes Json?
+
+  // Request context, captured by an interceptor. All null outside a request.
+  requestId String?
+  method    String?
+  route     String?
+  ipAddress String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@map("audit_logs")
 }

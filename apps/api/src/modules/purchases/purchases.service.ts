@@ -3,14 +3,60 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import { compare } from '@billnova/billing-engine';
+
+import {
+  ComputedLine,
+  computeDocumentTotals,
+  generateDocumentNumber,
+  loadProductMap,
+  resolveDocumentGst,
+} from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
+import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
+
+/**
+ * Maps a computed line onto the `purchase_invoice_items` columns, which carry
+ * no `description`.
+ */
+function toPurchaseItemData(line: ComputedLine) {
+  return {
+    productId: line.productId,
+    name: line.name,
+    qty: line.qty,
+    price: line.price,
+    taxRate: line.taxRate,
+    taxAmount: line.taxAmount,
+    discountRate: line.discountRate,
+    discountAmount: line.discountAmount,
+    total: line.total,
+    hsnCode: line.hsnCode,
+
+    // The GST heads. On the purchase side these are what Input Tax Credit is
+    // claimed against, and GSTR-2B is reconciled with, so they have to be
+    // stored per line and not blended into one `taxAmount`.
+    taxableValue: line.taxableValue,
+    cgstRate: line.cgstRate,
+    cgstAmount: line.cgstAmount,
+    sgstRate: line.sgstRate,
+    sgstAmount: line.sgstAmount,
+    igstRate: line.igstRate,
+    igstAmount: line.igstAmount,
+    cessRate: line.cessRate,
+    cessAmount: line.cessAmount,
+    uqc: line.uqc,
+  };
+}
 
 @Injectable()
 export class PurchasesService {
   constructor(
     private prisma: PrismaService,
     private subscriptionService: SubscriptionService,
+    private stock: StockService,
+    private fiscalYears: FiscalYearService,
   ) {}
 
   // ─── Purchase Invoices ──────────────────────────────────────────────────────
@@ -85,6 +131,15 @@ export class PurchasesService {
   async create(tenantId: string, data: any, createdById?: string) {
     // 0. Enforce Pro-Level Subscription / 7-Bill Limit Gate
     await this.subscriptionService.assertCanCreateInvoice(tenantId);
+
+    // 0b. Refuse the write outright if it is dated into a closed period.
+    // Before the transaction, so a locked period costs no vendor lookup and no
+    // number allocation. `date` absent means today, which is what gets stored.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      data.date ? new Date(data.date) : new Date(),
+      'purchase',
+    );
 
     let vendorId = data.vendorId;
     const {
@@ -164,97 +219,76 @@ export class PurchasesService {
         throw new NotFoundException('Tenant not found.');
       }
 
-      const existingPurchasesCount = await tx.purchaseInvoice.count({
-        where: { tenantId },
+      // The same numbering as every other document type, which also means
+      // the supplier bill series now comes from `number_series` for any tenant
+      // that has been seeded. This replaced a copy of the read-count-then-walk
+      // scheme that lived here.
+      const { documentNumber: purchaseNumber } = await generateDocumentNumber(
+        tx,
+        tenantId,
+        {
+          delegate: tx.purchaseInvoice,
+          numberField: 'purchaseNumber',
+          counterField: 'purchaseCounter',
+          prefix: tenant.purchasePrefix || 'PUR',
+          currentCounter: tenant.purchaseCounter || 0,
+          seriesType: 'PURCHASE',
+        },
+      );
+
+      // 3. Calculate line items, on the same shared maths as every other
+      // document type -- including the rupee rounding the purchase side was
+      // previously missing, so a purchase invoice and a debit note against it
+      // now agree.
+      // On a purchase the place of supply is the *buyer's* state -- ours --
+      // and the supplier is the other party, so the two state codes go in the
+      // opposite slots to a sale. Getting this backwards would claim IGST
+      // credit on a local purchase, which is the kind of error GSTR-2B
+      // reconciliation surfaces months later.
+      const gst = resolveDocumentGst({
+        tenant: vendor,
+        party: tenant,
+        placeOfSupply: data.placeOfSupply ?? tenant.stateCode ?? null,
       });
-      let nextCounter =
-        Math.max(tenant.purchaseCounter || 0, existingPurchasesCount) + 1;
-      const purchasePrefix = tenant.purchasePrefix || 'PUR';
-      let purchaseNumber = `${purchasePrefix}-${String(nextCounter).padStart(5, '0')}`;
 
-      // Check collision
-      let collision = await tx.purchaseInvoice.findUnique({
-        where: { tenantId_purchaseNumber: { tenantId, purchaseNumber } },
-      });
-      while (collision) {
-        nextCounter += 1;
-        purchaseNumber = `${purchasePrefix}-${String(nextCounter).padStart(5, '0')}`;
-        collision = await tx.purchaseInvoice.findUnique({
-          where: { tenantId_purchaseNumber: { tenantId, purchaseNumber } },
-        });
-      }
+      const products = await loadProductMap(tx, tenantId, items);
+      const totals = computeDocumentTotals(
+        items,
+        (item) => products.get(String(item.productId || '').trim()) || null,
+        directDiscount,
+        'purchasePrice',
+        gst.isInterState,
+      );
 
-      await tx.tenant.update({
-        where: { id: tenantId },
-        data: { purchaseCounter: nextCounter },
-      });
+      const documentGst = gst.withTotal(totals.totalAmount);
 
-      // 3. Calculate line items
-      let subTotal = 0;
-      let taxAmount = 0;
-      let discountAmount = directDiscount || 0;
-      const processedItems: any[] = [];
+      const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
+        totals;
+      const processedItems = totals.items.map(toPurchaseItemData);
 
-      for (const item of items) {
-        const validProductId =
-          item.productId && String(item.productId).trim() !== ''
-            ? String(item.productId).trim()
-            : null;
-        const product = validProductId
-          ? await tx.product.findFirst({
-              where: { id: validProductId, tenantId, deletedAt: null },
-            })
+      // 4. The reference purchase price follows the bill whether or not stock
+      // moves, as it always did -- it is what margins are read against.
+      //
+      // The restock itself is now a StockMovement, written after the purchase
+      // invoice exists (step 5a) so the movement can name the document that
+      // caused it. The conditions are unchanged: only when `autoRestock` is
+      // asked for, the business tracks inventory, and the product is not a
+      // service (that last check lives in StockService).
+      const shouldRestock = Boolean(autoRestock) && Boolean(tenant.trackInventory);
+
+      for (const line of totals.items) {
+        const product = line.productId
+          ? products.get(String(line.productId))
           : null;
+        if (!product) continue;
 
-        const price = Number(item.price ?? product?.purchasePrice ?? 0);
-        const taxRate = Number(item.taxRate ?? product?.taxRate ?? 0);
-        const discountRate = Number(item.discountRate ?? 0);
-        const qty = Number(item.qty ?? 1);
-
-        const rateAfterDiscount = price * (1 - discountRate / 100);
-        const itemSubTotal = rateAfterDiscount * qty;
-        const itemTaxAmount = itemSubTotal * (taxRate / 100);
-        const itemTotal = itemSubTotal + itemTaxAmount;
-        const itemDiscountAmount = price * (discountRate / 100) * qty;
-
-        subTotal += itemSubTotal;
-        taxAmount += itemTaxAmount;
-        discountAmount += itemDiscountAmount;
-
-        processedItems.push({
-          productId: product ? product.id : null,
-          name: item.name || product?.name || 'Item',
-          qty: Math.max(1, Math.round(qty)),
-          price,
-          taxRate,
-          taxAmount: itemTaxAmount,
-          discountRate,
-          discountAmount: itemDiscountAmount,
-          total: itemTotal,
-          hsnCode: item.hsnCode || product?.hsnCode || null,
-        });
-
-        // 4. Auto-restock inventory ONLY if business tracks inventory and product is not a service
-        const shouldRestock =
-          autoRestock && product && tenant.trackInventory && !product.isService;
-        if (shouldRestock) {
+        if (compare(line.price, 0) > 0) {
           await tx.product.update({
             where: { id: product.id },
-            data: {
-              stock: { increment: Math.max(1, Math.round(qty)) },
-              ...(price > 0 ? { purchasePrice: price } : {}),
-            },
-          });
-        } else if (product && price > 0) {
-          // Still update reference purchase price for margins
-          await tx.product.update({
-            where: { id: product.id },
-            data: { purchasePrice: price },
+            data: { purchasePrice: line.price },
           });
         }
       }
-
-      const totalAmount = subTotal + taxAmount;
       const parsedInitialPaid = Math.min(Number(initialPaid || 0), totalAmount);
       const amountDue = totalAmount - parsedInitialPaid;
 
@@ -287,10 +321,17 @@ export class PurchasesService {
           subTotal,
           taxAmount,
           discountAmount,
+          roundOff,
           totalAmount,
           amountPaid: parsedInitialPaid,
           amountDue,
           notes: notes?.trim() || null,
+
+          placeOfSupply: documentGst.placeOfSupply,
+          supplyType: documentGst.supplyType,
+          isInterState: documentGst.isInterState,
+          reverseCharge: Boolean(data.reverseCharge),
+
           items: {
             create: processedItems,
           },
@@ -300,6 +341,30 @@ export class PurchasesService {
           vendor: true,
         },
       });
+
+      // 5a. The goods arriving, on the stock ledger, attributed to this bill
+      // and to the exact line behind each movement. The cached
+      // `Product.stock` is brought along by StockService.
+      if (shouldRestock) {
+        await this.stock.recordMovements(tx, {
+          tenantId,
+          lines: purchaseInvoice.items.map((item: any) => ({
+            productId: item.productId,
+            qty: item.qty,
+            price: item.price,
+            sourceItemId: item.id,
+          })),
+          type: 'PURCHASE',
+          direction: 'IN',
+          sourceType: 'PURCHASE_INVOICE',
+          sourceId: purchaseInvoice.id,
+          date: purchaseDate,
+          narration: `Received on ${purchaseInvoice.purchaseNumber}`,
+          createdById,
+          trackInventory: true,
+          products,
+        });
+      }
 
       // 6. Record payment if initial payment was made
       if (parsedInitialPaid > 0) {
@@ -341,28 +406,31 @@ export class PurchasesService {
       throw new NotFoundException('Purchase invoice not found.');
     }
 
+    // A delete reverses stock and marks the bill gone, which changes a closed
+    // period's figures just as surely as a create would. It is checked against
+    // the bill's own date, not today's.
+    await this.fiscalYears.assertPeriodOpen(tenantId, purchase.date, 'purchase');
+
     return this.prisma.$transaction(async (tx) => {
-      // Revert stock if it was received and tenant tracks inventory
+      // Revert stock if it was received. This is now a reversal on the stock
+      // ledger: each movement this bill made gets its opposite appended, and
+      // the cached `Product.stock` follows. Nothing is edited or deleted, so
+      // the history still shows that the goods came in and went back out.
+      //
+      // It also reverses exactly what was actually moved -- so a purchase
+      // saved with `autoRestock: false`, which never added stock, no longer
+      // has stock taken away when it is deleted.
       if (purchase.status !== 'DRAFT' && purchase.status !== 'CANCELLED') {
-        const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
-        if (tenant?.trackInventory) {
-          for (const item of purchase.items) {
-            if (item.productId) {
-              const prod = await tx.product.findUnique({
-                where: { id: item.productId },
-              });
-              if (prod && !prod.isService) {
-                await tx.product.update({
-                  where: { id: item.productId },
-                  data: { stock: { decrement: item.qty } },
-                });
-              }
-            }
-          }
-        }
+        await this.stock.reverseSource(
+          tx,
+          tenantId,
+          'PURCHASE_INVOICE',
+          purchase.id,
+          `Purchase ${purchase.purchaseNumber} deleted`,
+        );
 
         // Revert vendor outstanding balance
-        if (purchase.amountDue > 0) {
+        if (compare(purchase.amountDue, 0) > 0) {
           await tx.vendor.update({
             where: { id: purchase.vendorId },
             data: { outstandingBalance: { decrement: purchase.amountDue } },
@@ -502,6 +570,13 @@ export class PurchasesService {
     if (!parsedAmount || parsedAmount <= 0) {
       throw new BadRequestException('Payment amount must be greater than 0.');
     }
+
+    // A supplier payment moves money, so a closed period refuses it too.
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      date ? new Date(date) : new Date(),
+      'vendor payment',
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const vendor = await tx.vendor.findFirst({

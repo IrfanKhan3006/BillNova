@@ -38,6 +38,10 @@ const formatCurrency = (amount: number) =>
     maximumFractionDigits: 0,
   }).format(Number(amount) || 0);
 
+// Percentages come straight off the API summary, so coerce before toFixed.
+const formatPercent = (value: number, digits: number) =>
+  (Number(value) || 0).toFixed(digits);
+
 const formatCompact = (amount: number) => {
   const value = Number(amount) || 0;
   if (Math.abs(value) >= 10000000) return `₹${(value / 10000000).toFixed(1)}Cr`;
@@ -313,7 +317,7 @@ export default function RevenuePage() {
         value:
           summary.revenueGrowth === null
             ? '—'
-            : `${summary.revenueGrowth >= 0 ? '+' : ''}${summary.revenueGrowth.toFixed(1)}%`,
+            : `${summary.revenueGrowth >= 0 ? '+' : ''}${formatPercent(summary.revenueGrowth, 1)}%`,
         hint: 'Compared with the previous period',
         icon: summary.revenueGrowth !== null && summary.revenueGrowth < 0 ? TrendingDown : TrendingUp,
         tone:
@@ -349,7 +353,7 @@ export default function RevenuePage() {
         ['Previous period revenue', csvAmount(summary.previousRevenue)],
         [
           'Revenue growth %',
-          summary.revenueGrowth === null ? '' : summary.revenueGrowth.toFixed(2),
+          summary.revenueGrowth === null ? '' : formatPercent(summary.revenueGrowth, 2),
         ],
         ['Collected', csvAmount(summary.collected)],
         ['Outstanding', csvAmount(summary.outstanding)],
@@ -357,7 +361,7 @@ export default function RevenuePage() {
         ['Gross profit', csvAmount(summary.grossProfit)],
         [
           'Gross margin %',
-          summary.grossMargin === null ? '' : summary.grossMargin.toFixed(2),
+          summary.grossMargin === null ? '' : formatPercent(summary.grossMargin, 2),
         ],
         ['Invoices', summary.invoiceCount],
         ['Average invoice value', csvAmount(summary.averageInvoiceValue)],
@@ -367,7 +371,7 @@ export default function RevenuePage() {
           'Sales conversion %',
           summary.salesConversion === null
             ? ''
-            : summary.salesConversion.toFixed(2),
+            : formatPercent(summary.salesConversion, 2),
         ],
       ],
     );
@@ -527,7 +531,7 @@ export default function RevenuePage() {
                     hint:
                       summary.grossMargin === null
                         ? 'Revenue less cost of goods'
-                        : `${summary.grossMargin.toFixed(1)}% margin`,
+                        : `${formatPercent(summary.grossMargin, 1)}% margin`,
                   },
                   {
                     label: 'Cost of Goods',
@@ -544,7 +548,7 @@ export default function RevenuePage() {
                     value:
                       summary.salesConversion === null
                         ? '—'
-                        : `${summary.salesConversion.toFixed(1)}%`,
+                        : `${formatPercent(summary.salesConversion, 1)}%`,
                     hint: `${summary.salesOrderCount} orders from ${summary.quotationCount} quotations`,
                     icon: Percent,
                   },
