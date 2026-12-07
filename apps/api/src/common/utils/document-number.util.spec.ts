@@ -1,6 +1,7 @@
 import {
   computeDocumentTotals,
   generateDocumentNumber,
+  resolveDocumentGst,
   roundMoney,
   roundQuantity,
 } from './document-number.util';
@@ -348,5 +349,164 @@ describe('generateDocumentNumber: which scheme runs', () => {
         delegate: legacy.tx.quotation,
       }),
     ).resolves.toMatchObject({ documentNumber: 'QT-00043' });
+  });
+});
+
+describe('the GST split on write', () => {
+  /**
+   * The columns `cgstAmount`, `sgstAmount`, `igstAmount` and `isInterState`
+   * were added by the F2 migration and populated by nothing, so a return
+   * generated off this data reported every supply as zero-rated. These guard
+   * the write path that fills them.
+   *
+   * The statutory rules themselves are tested in
+   * packages/billing-engine/src/gst.spec.ts; what is tested here is that the
+   * document pipeline actually applies them, and that the heads agree with the
+   * `taxAmount` the document shows.
+   */
+
+  const line = { name: 'Widget', qty: 2, price: 100, taxRate: 18 };
+
+  it('splits into CGST and SGST for an intra-state supply', () => {
+    const totals = computeDocumentTotals([line], () => null, 0, 'salesPrice', false);
+    const [item] = totals.items;
+
+    expect(item.taxableValue).toBe(200);
+    expect(item.taxAmount).toBe(36);
+    expect([item.cgstRate, item.sgstRate]).toEqual([9, 9]);
+    expect([item.cgstAmount, item.sgstAmount]).toEqual([18, 18]);
+    expect(item.igstAmount).toBe(0);
+  });
+
+  it('puts the whole tax in IGST for an inter-state supply', () => {
+    const totals = computeDocumentTotals([line], () => null, 0, 'salesPrice', true);
+    const [item] = totals.items;
+
+    expect(item.igstRate).toBe(18);
+    expect(item.igstAmount).toBe(36);
+    expect([item.cgstAmount, item.sgstAmount]).toEqual([0, 0]);
+  });
+
+  it('defaults to intra-state, so historic local sales are not reclassified', () => {
+    // The default is load-bearing: every live tenant is a local trader, and
+    // omitting the flag must reproduce the figures they already have.
+    const explicit = computeDocumentTotals([line], () => null, 0, 'salesPrice', false);
+    const defaulted = computeDocumentTotals([line], () => null, 0, 'salesPrice');
+
+    expect(defaulted.items).toEqual(explicit.items);
+  });
+
+  it('keeps the heads summing to the line tax on an awkward value', () => {
+    // 3 x 33.37 at 5% -> tax of 5.01, which does not halve into paise.
+    const totals = computeDocumentTotals(
+      [{ name: 'Odd', qty: 3, price: 33.37, taxRate: 5 }],
+      () => null,
+      0,
+      'salesPrice',
+      false,
+    );
+    const [item] = totals.items;
+
+    expect(item.cgstAmount + item.sgstAmount).toBeCloseTo(item.taxAmount, 10);
+    expect(item.cgstAmount).not.toBe(item.sgstAmount);
+  });
+
+  it('takes the taxable value before tax and after discount', () => {
+    const totals = computeDocumentTotals(
+      [{ name: 'Discounted', qty: 1, price: 100, taxRate: 18, discountRate: 10 }],
+      () => null,
+      0,
+      'salesPrice',
+      false,
+    );
+    const [item] = totals.items;
+
+    // 100 less 10% = 90 taxable, not 100 and not 106.20.
+    expect(item.taxableValue).toBe(90);
+    expect(item.taxAmount).toBe(16.2);
+  });
+
+  it('carries cess as its own head, unhalved', () => {
+    const totals = computeDocumentTotals(
+      [{ name: 'Cessed', qty: 1, price: 100, taxRate: 18, cessRate: 12 }],
+      () => null,
+      0,
+      'salesPrice',
+      false,
+    );
+    const [item] = totals.items;
+
+    expect(item.cessRate).toBe(12);
+    expect(item.cessAmount).toBe(12);
+  });
+
+  it('takes the UQC from the line, then the product unit', () => {
+    const fromLine = computeDocumentTotals(
+      [{ name: 'A', qty: 1, price: 10, uqc: 'NOS' }],
+      () => null,
+    );
+    expect(fromLine.items[0].uqc).toBe('NOS');
+
+    const fromProduct = computeDocumentTotals(
+      [{ name: 'A', qty: 1, price: 10, productId: 'p1' }],
+      () => ({ id: 'p1', name: 'A', unit: 'KG' }),
+    );
+    expect(fromProduct.items[0].uqc).toBe('KG');
+  });
+});
+
+describe('resolveDocumentGst', () => {
+  const tenant = { gstin: '27AAPFU0939F1ZV', stateCode: '27' };
+
+  it('is intra-state for a customer in the same state', () => {
+    const gst = resolveDocumentGst({
+      tenant,
+      party: { gstin: '27AAACH0000A1Z5', stateCode: '27' },
+    });
+
+    expect(gst.isInterState).toBe(false);
+    expect(gst.placeOfSupply).toBe('27');
+    expect(gst.basis).toBe('STATES_MATCH');
+  });
+
+  it('is inter-state for a customer in another state', () => {
+    const gst = resolveDocumentGst({
+      tenant,
+      party: { gstin: '09AAACH0000A1Z5', stateCode: '09' },
+    });
+
+    expect(gst.isInterState).toBe(true);
+    expect(gst.basis).toBe('STATES_DIFFER');
+  });
+
+  it('records that it guessed when neither side has a state', () => {
+    // Which is most of the live data: a walk-in customer with no GSTIN. The
+    // flag has to default, but a GSTR-1 generator must be able to tell a
+    // default from a determination.
+    const gst = resolveDocumentGst({ tenant, party: { gstin: null } });
+
+    expect(gst.isInterState).toBe(false);
+    expect(gst.basis).toBe('UNKNOWN');
+  });
+
+  it('settles the supply type only once the total is known', () => {
+    const gst = resolveDocumentGst({
+      tenant,
+      party: { gstin: null, stateCode: '09' },
+    });
+
+    // Unregistered, inter-state: the threshold decides, so the same place
+    // gives two different supply types.
+    expect(gst.withTotal(1000).supplyType).toBe('B2C_SMALL');
+    expect(gst.withTotal(500000).supplyType).toBe('B2C_LARGE');
+  });
+
+  it('is B2B whenever the other party is registered', () => {
+    const gst = resolveDocumentGst({
+      tenant,
+      party: { gstin: '09AAACH0000A1Z5', stateCode: '09' },
+    });
+
+    expect(gst.withTotal(1).supplyType).toBe('B2B');
   });
 });

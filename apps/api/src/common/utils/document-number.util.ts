@@ -1,6 +1,12 @@
 import * as crypto from 'crypto';
 import { NotFoundException } from '@nestjs/common';
-import type { NumberedDocumentType } from '@billnova/billing-engine';
+import {
+  deriveSupplyType,
+  resolveSupplyPlace,
+  splitTax,
+  type NumberedDocumentType,
+  type SupplyType,
+} from '@billnova/billing-engine';
 
 import { allocateUnusedFromSeries } from './number-series.util';
 
@@ -137,6 +143,106 @@ export interface ComputedLine {
   discountAmount: number;
   total: number;
   hsnCode: string | null;
+
+  // ─── GST heads ────────────────────────────────────────────────────────────
+  // A GST return needs the taxable value and each head per line, not one
+  // blended `taxAmount`. These columns existed and nothing populated them, so
+  // a return read off this data reported every supply as zero-rated.
+  //
+  // `taxableValue` is the line's value after discount and before tax, which is
+  // what the HSN summary reports -- not `total`, which includes the tax.
+  //
+  // CGST + SGST + IGST always equals `taxAmount` exactly; the split is done by
+  // `splitTax` in the engine, which gives the odd paisa to SGST rather than
+  // rounding both halves up. See packages/billing-engine/src/gst.ts.
+  taxableValue: number;
+  cgstRate: number;
+  cgstAmount: number;
+  sgstRate: number;
+  sgstAmount: number;
+  igstRate: number;
+  igstAmount: number;
+  cessRate: number;
+  cessAmount: number;
+  uqc: string | null;
+}
+
+/** The document-level GST facts the line split depends on. */
+export interface DocumentGst {
+  isInterState: boolean;
+  placeOfSupply: string | null;
+  supplyType: SupplyType;
+  isExport: boolean;
+  /**
+   * Why `isInterState` is what it is. 'UNKNOWN' means the place of supply
+   * could not be determined and intra-state was assumed, which a GSTR-1
+   * generator must treat as unfiled rather than as a determination.
+   */
+  basis: 'EXPORT' | 'STATES_DIFFER' | 'STATES_MATCH' | 'UNKNOWN';
+}
+
+/** A party with the fields the place of supply is derived from. */
+export interface GstParty {
+  gstin?: string | null;
+  stateCode?: string | null;
+}
+
+export interface ResolveDocumentGstArgs {
+  tenant: GstParty | null | undefined;
+  party: GstParty | null | undefined;
+  placeOfSupply?: string | null;
+  isExport?: boolean;
+}
+
+/**
+ * Derives the document-level GST facts from the tenant, the other party and
+ * whatever the request supplied.
+ *
+ * Done once per document, here, so no two services can disagree about whether
+ * a supply was inter-state -- which would put the same sale in two different
+ * GSTR-1 tables depending on which screen raised it.
+ *
+ * It returns in two steps on purpose. `isInterState` is needed *before* the
+ * lines are costed, because it decides how each line's tax is split; the
+ * supply type is needed *after*, because the B2C_LARGE threshold is a test on
+ * the invoice value. So this returns the place, plus `withTotal` to finish the
+ * job once the total is known -- which is cheaper and clearer than calling the
+ * whole derivation twice with different arguments.
+ */
+export function resolveDocumentGst(args: ResolveDocumentGstArgs): Omit<
+  DocumentGst,
+  'supplyType'
+> & {
+  withTotal(totalAmount: number): DocumentGst;
+} {
+  const place = resolveSupplyPlace({
+    supplierStateCode: args.tenant?.stateCode ?? null,
+    supplierGstin: args.tenant?.gstin ?? null,
+    placeOfSupply: args.placeOfSupply ?? null,
+    recipientStateCode: args.party?.stateCode ?? null,
+    recipientGstin: args.party?.gstin ?? null,
+    isExport: args.isExport,
+  });
+
+  const base = {
+    isInterState: place.isInterState,
+    placeOfSupply: place.placeOfSupply,
+    isExport: Boolean(args.isExport),
+    basis: place.basis,
+  };
+
+  return {
+    ...base,
+    withTotal: (totalAmount: number): DocumentGst => ({
+      ...base,
+      supplyType: deriveSupplyType({
+        recipientGstin: args.party?.gstin ?? null,
+        isExport: args.isExport,
+        isInterState: place.isInterState,
+        totalAmount,
+      }),
+    }),
+  };
 }
 
 export interface ComputedTotals {
@@ -189,6 +295,15 @@ export function computeDocumentTotals(
   resolveProduct: (item: any) => any | null,
   directDiscount = 0,
   priceField: 'salesPrice' | 'purchasePrice' = 'salesPrice',
+  /**
+   * Whether the supply is inter-state, which decides IGST versus CGST+SGST.
+   *
+   * Defaults to false -- intra-state -- deliberately. Every live tenant is a
+   * local trader and every historic document is intra-state, so the default
+   * reproduces the existing figures rather than reclassifying them. Callers
+   * that know better pass `resolveDocumentGst(...).isInterState`.
+   */
+  isInterState = false,
 ): ComputedTotals {
   let subTotal = 0;
   let taxAmount = 0;
@@ -217,6 +332,19 @@ export function computeDocumentTotals(
     const lineTax = roundMoney(lineSubTotal * (taxRate / 100));
     const lineDiscount = roundMoney(price * (discountRate / 100) * qty);
 
+    // Cess, where a product carries one, is its own head at its own rate and
+    // is never halved.
+    const cessRate = Number(item.cessRate ?? product?.cessRate ?? 0);
+    const lineCess = roundMoney(lineSubTotal * (cessRate / 100));
+
+    const heads = splitTax({
+      taxAmount: lineTax,
+      taxRate,
+      isInterState,
+      cessAmount: lineCess,
+      cessRate,
+    });
+
     subTotal += lineSubTotal;
     taxAmount += lineTax;
     discountAmount += lineDiscount;
@@ -233,6 +361,19 @@ export function computeDocumentTotals(
       discountAmount: lineDiscount,
       total: roundMoney(lineSubTotal + lineTax),
       hsnCode: item.hsnCode || product?.hsnCode || null,
+
+      // `lineSubTotal` is the value after discount and before tax, which is
+      // exactly the taxable value a GST return reports.
+      taxableValue: lineSubTotal,
+      cgstRate: Number(heads.cgstRate),
+      cgstAmount: Number(heads.cgstAmount),
+      sgstRate: Number(heads.sgstRate),
+      sgstAmount: Number(heads.sgstAmount),
+      igstRate: Number(heads.igstRate),
+      igstAmount: Number(heads.igstAmount),
+      cessRate: Number(heads.cessRate),
+      cessAmount: Number(heads.cessAmount),
+      uqc: item.uqc || product?.uqc || product?.unit || null,
     });
   }
 

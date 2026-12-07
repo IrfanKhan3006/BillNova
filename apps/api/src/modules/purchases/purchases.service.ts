@@ -10,6 +10,7 @@ import {
   computeDocumentTotals,
   generateDocumentNumber,
   loadProductMap,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
@@ -32,6 +33,20 @@ function toPurchaseItemData(line: ComputedLine) {
     discountAmount: line.discountAmount,
     total: line.total,
     hsnCode: line.hsnCode,
+
+    // The GST heads. On the purchase side these are what Input Tax Credit is
+    // claimed against, and GSTR-2B is reconciled with, so they have to be
+    // stored per line and not blended into one `taxAmount`.
+    taxableValue: line.taxableValue,
+    cgstRate: line.cgstRate,
+    cgstAmount: line.cgstAmount,
+    sgstRate: line.sgstRate,
+    sgstAmount: line.sgstAmount,
+    igstRate: line.igstRate,
+    igstAmount: line.igstAmount,
+    cessRate: line.cessRate,
+    cessAmount: line.cessAmount,
+    uqc: line.uqc,
   };
 }
 
@@ -225,13 +240,27 @@ export class PurchasesService {
       // document type -- including the rupee rounding the purchase side was
       // previously missing, so a purchase invoice and a debit note against it
       // now agree.
+      // On a purchase the place of supply is the *buyer's* state -- ours --
+      // and the supplier is the other party, so the two state codes go in the
+      // opposite slots to a sale. Getting this backwards would claim IGST
+      // credit on a local purchase, which is the kind of error GSTR-2B
+      // reconciliation surfaces months later.
+      const gst = resolveDocumentGst({
+        tenant: vendor,
+        party: tenant,
+        placeOfSupply: data.placeOfSupply ?? tenant.stateCode ?? null,
+      });
+
       const products = await loadProductMap(tx, tenantId, items);
       const totals = computeDocumentTotals(
         items,
         (item) => products.get(String(item.productId || '').trim()) || null,
         directDiscount,
         'purchasePrice',
+        gst.isInterState,
       );
+
+      const documentGst = gst.withTotal(totals.totalAmount);
 
       const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
         totals;
@@ -297,6 +326,12 @@ export class PurchasesService {
           amountPaid: parsedInitialPaid,
           amountDue,
           notes: notes?.trim() || null,
+
+          placeOfSupply: documentGst.placeOfSupply,
+          supplyType: documentGst.supplyType,
+          isInterState: documentGst.isInterState,
+          reverseCharge: Boolean(data.reverseCharge),
+
           items: {
             create: processedItems,
           },

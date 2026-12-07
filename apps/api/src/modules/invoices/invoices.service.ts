@@ -20,6 +20,7 @@ import {
   computeDocumentTotals,
   generateDocumentNumber,
   loadProductMap,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
@@ -43,6 +44,19 @@ function toInvoiceItemData(line: ComputedLine) {
     discountAmount: line.discountAmount,
     total: line.total,
     hsnCode: line.hsnCode,
+
+    // The GST heads. These columns existed and nothing wrote to them, so a
+    // return generated off this data reported every supply as zero-rated.
+    taxableValue: line.taxableValue,
+    cgstRate: line.cgstRate,
+    cgstAmount: line.cgstAmount,
+    sgstRate: line.sgstRate,
+    sgstAmount: line.sgstAmount,
+    igstRate: line.igstRate,
+    igstAmount: line.igstAmount,
+    cessRate: line.cessRate,
+    cessAmount: line.cessAmount,
+    uqc: line.uqc,
   };
 }
 
@@ -306,6 +320,17 @@ export class InvoicesService {
         throw new NotFoundException('Tenant profile not found.');
       }
 
+      // 0c. Where the supply went, decided once. CGST+SGST versus IGST
+      // follows from it, and so does the GSTR-1 table the sale lands in.
+      // The supply type is settled below, once the lines are costed: only the
+      // B2C_LARGE threshold needs the invoice value.
+      const gst = resolveDocumentGst({
+        tenant,
+        party: customer,
+        placeOfSupply: data.placeOfSupply ?? null,
+        isExport: Boolean(data.isExport),
+      });
+
       // 1. Calculations
       // Shared with every other document type, so an invoice, the sales order
       // it came from and a credit note against it all round identically.
@@ -315,7 +340,10 @@ export class InvoicesService {
         (item) => products.get(String(item.productId || '')) || null,
         directDiscount,
         'salesPrice',
+        gst.isInterState,
       );
+
+      const documentGst = gst.withTotal(totals.totalAmount);
 
       const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
         totals;
@@ -453,6 +481,12 @@ export class InvoicesService {
           termsOfDelivery,
           vehicleNumber,
 
+          placeOfSupply: documentGst.placeOfSupply,
+          supplyType: documentGst.supplyType,
+          isInterState: documentGst.isInterState,
+          isExport: documentGst.isExport,
+          reverseCharge: Boolean(data.reverseCharge),
+
           items: {
             create: processedItems,
           },
@@ -557,12 +591,15 @@ export class InvoicesService {
 
       // 1. If items are being updated:
       if (items && Array.isArray(items) && items.length > 0) {
+        // The bill's own inter-state flag, not a re-derivation: the supply
+        // happened where it happened, and editing a line does not move it.
         const products = await loadProductMap(tx, tenantId, items);
         const totals = computeDocumentTotals(
           items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'salesPrice',
+          oldInvoice.isInterState,
         );
 
         subTotal = money(totals.subTotal);
