@@ -11,6 +11,11 @@ import {
 } from '@billnova/billing-engine';
 
 import { PrismaService } from '../../database/prisma.service';
+import { PostingService } from '../accounting/posting.service';
+import {
+  paymentVoucherNumber,
+  receiptDoc,
+} from '../accounting/document-posting';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 
 import { InvoicesService } from '../invoices/invoices.service';
@@ -21,6 +26,7 @@ export class PaymentsService {
     private prisma: PrismaService,
     private invoicesService: InvoicesService,
     private fiscalYears: FiscalYearService,
+    private posting: PostingService,
   ) {}
 
   async list(tenantId: string, customerId?: string) {
@@ -140,6 +146,20 @@ export class PaymentsService {
           referenceNo: referenceNo || null,
           notes: notes || null,
         },
+      });
+
+      // The receipt, in the books: cash or bank up, the customer's balance
+      // down. The instrument follows the payment method -- CASH to the cash
+      // ledger, everything else to bank, because a card, a UPI transfer and a
+      // bank transfer all settle into the tenant's account.
+      //
+      // Posted even when the receipt is not against a particular bill: an
+      // on-account payment still moved money and still reduces what the
+      // customer owes.
+      await this.posting.postDocumentSoftly(tx, {
+        tenantId,
+        doc: receiptDoc(payment, paymentVoucherNumber('RV', payment.id)),
+        strict: await this.posting.isStrict(tx, tenantId),
       });
 
       return {
