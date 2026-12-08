@@ -225,6 +225,36 @@ ship() {
         mv billing-engine node_modules/@billnova/billing-engine
         [ -f dist/main.js ] || { echo 'FATAL: dist/main.js missing'; exit 1; }
         echo '  dist/main.js ok'"
+
+    # Regenerate the Prisma client against the schema we just shipped.
+    #
+    # node_modules is inherited from the previous version by `cp -a`, so the
+    # generated client is whatever the LAST deploy produced. Ship a schema with
+    # a new column and the client knows nothing about it, so every query that
+    # touches that column throws and the route 500s -- while /health stays 200
+    # and the deploy reports success.
+    #
+    # That is exactly how `accountingEnabled` shipped broken to dev on 8 Dec
+    # 2026: the migration had run, the column existed, the schema was on the
+    # server, and the client was eight hours stale. Toggling the flag in the
+    # admin UI returned "Internal server error" and the whole accounting module
+    # was dead, because assertEnabled selects that column too.
+    #
+    # Node is not on PATH for a non-interactive ssh, so it is taken from the
+    # domain's own Passenger config rather than guessed.
+    ssh "${SSH_OPTS[@]}" "$SSH_HOST" "set -e
+      D=$dest
+      NODE=\$(sed -n 's/^[[:space:]]*PassengerNodejs[[:space:]]*//p' \
+        ~/domains/$domain/public_html/.htaccess 2>/dev/null | head -1)
+      for c in \"\$NODE\" /opt/alt/alt-nodejs22/root/usr/bin/node \
+               /opt/alt/alt-nodejs20/root/usr/bin/node; do
+        if [ -n \"\$c\" ] && [ -x \"\$c\" ]; then NODE=\"\$c\"; break; fi
+      done
+      [ -x \"\$NODE\" ] || { echo 'FATAL: no node on the server to run prisma generate'; exit 1; }
+      cd \$D
+      \"\$NODE\" node_modules/prisma/build/index.js generate --schema prisma/schema.prisma >/dev/null 2>&1 \
+        || { echo 'FATAL: prisma generate failed'; exit 1; }
+      echo '  prisma client regenerated'"
   fi
 
   ssh "${SSH_OPTS[@]}" "$SSH_HOST" "set -e
