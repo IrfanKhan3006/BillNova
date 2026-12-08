@@ -178,7 +178,7 @@ Minimum models: `LedgerGroup`, `Ledger`, `Voucher`, `JournalEntry`, `JournalLine
 
 Estimates are **solo engineer weeks of focused work**, excluding support and sales. Apply your own availability factor — at 3 focused days a week, multiply by 1.7.
 
-### Week 1 — Quick wins · **CODE COMPLETE, backfill pending approval**
+### Week 1 — Quick wins · **DONE, in production**
 Round once in `computeDocumentTotals` and return the delta; migrate `invoices` and `purchases` onto the shared helper; backfill the mismatched invoices; add the first tests on the totals path.
 
 Delivered on branch `fix/money-rounding-consolidation`:
@@ -196,7 +196,7 @@ Typecheck clean. Test suite: 20 passed, 3 failed — the 3 failures are pre-exis
 
 **Done when** `totalAmount == subTotal + taxAmount + roundOff` holds for all live invoices, asserted by the script's verification pass.
 
-### Phase 0 — Foundations · ~3–4 weeks · **IN PROGRESS**
+### Phase 0 — Foundations · ~3–4 weeks · **DONE, in production 7 Dec 2026**
 
 | Item | Status |
 |---|---|
@@ -305,7 +305,12 @@ Three things the rehearsal changed or exposed:
 
 1. **Decide closing stock** (above). Blocks CA sign-off.
 2. **Answer the six chart-of-accounts questions** written down at the foot of `chart-of-accounts.ts` — Q4 (control ledger with a party dimension, as built, versus a ledger per party as Tally does) is the expensive one, because it is the only one that changes the schema. The other five change presentation only.
-3. **No UI exists.** Every statement is API-only. A CA can review JSON, so this does not block sign-off, but no tenant can see a Trial Balance until the web app has the pages, and nothing should be switched on for a tenant before then.
+3. ~~**No UI exists.**~~ **Done, on dev.** `/accounting` carries the six statements behind one shared period control (Trial Balance, P&L, Balance Sheet, Day Book, party balances, chart of accounts), `/accounting/ledger/[code]` is the General Ledger every figure drills into, and `/accounting/vouchers` raises and reverses the four manual types. CSV export on each. Three notes on the shape of it:
+   - The voucher form refuses to submit unless debits equal credits, compared in integer paise. The engine refuses an unbalanced entry anyway, in the same transaction as the write, so this is not the safety net — it is there so the user finds out while still looking at the figures rather than after a failed save.
+   - The P&L shows the R9 closing-stock caveat inline whenever `PURCHASES` carries a balance, naming the amount. A user reading a 24-lakh loss with no explanation would reasonably conclude the software is broken; it is cheaper to say so on the statement than to field the call.
+   - Nav and pages are gated on `accountingEnabled` **and** `role === 'ADMIN'`, checked ahead of the Super Admin pass-through in `SidebarLayout`. `RolesGuard` does not let `SUPER_ADMIN` through an `@Roles(ADMIN)` route, so showing a Super Admin these links would have handed them a 403 on every click.
+
+   Wiring the flag turned out to be most of the work: `accountingEnabled` had to be added to all three tenant payloads in `auth.service.ts` (register, login, `/auth/me`), to the web `authStore` type, to the admin DTO and service so a Super Admin can switch it on, and to both the admin and manage-business flag lists. Without the login payload the flag reads as `undefined`, which for an opt-in feature means off, so the module would have been invisible however the database was set.
 4. **Deploy.** The ledger migration is additive and `accountingEnabled` defaults to false, so the release is low-risk — but `20261207130000_ledger` adds columns rather than changing types, so the pgbouncer cached-plan trap that caused the 7 December outage does not apply. Run the backfill with `--apply` after the deploy, not before.
 
 > **Decision point. Stop here and re-read §7 before committing further.**
@@ -347,7 +352,7 @@ Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, foll
 | R5 | GSP/IRP procurement is the long lead time, not the code | Medium | Start provider selection in parallel with Phase 0; sandbox stub keeps code unblocked. |
 | R6 | Default Chart of Accounts wrong for Indian SMB | Medium | **Still open, deliberately.** Phase 1 shipped on the engineer-written chart; `Tenant.accountingEnabled` defaults to false, so no tenant sees a statement from it. Six questions recorded at the foot of `chart-of-accounts.ts`; only Q4 changes the schema. CA review before any tenant is switched on. |
 | R9 | Purchases expensed on receipt with no closing stock, so a trader's P&L shows a large phantom loss (Phase 1 rehearsal, 8 Dec) | **High** | Everything ties and balances, but a CA rejects it on sight. Decide closing stock before booking CA time: either pull F3 valuation forward from Phase 3, or rely on a manual period-end closing-stock journal, which the voucher module already supports. |
-| R7 | `deploy/web-new` divergence from git corrupts a migration release | ~~Medium~~ **Closed** | Reconciled 7 Dec 2026: the folder is behind git, not ahead, so there are no live-only edits to merge. The residual rule is that a deploy preserves the six untracked branding/secret paths listed in Phase 0 item 6 instead of replacing the folder. |
+| R7 | `deploy/web-new` divergence from git corrupts a web release | ~~Medium~~ ~~Closed~~ **Reopened and fixed 8 Dec 2026** | The 7 Dec reconciliation was right that the folder is *behind* git, and wrong that this made it harmless. `scripts/deploy.sh` builds from `deploy/web-new`, not from `apps/web`, so the Phase 1 UI deployed to dev as three 404s: the pages existed in git and the deploy never saw them. A "verified" deploy of a stale tree is worse than a failed one. Fixed by syncing `apps/web/app/` into `deploy/web-new/app/` before building, preserving the live-only paths — `app/icon.png`, `app/apple-icon.png`, `app/favicon.ico`, `public/` and `.env.production` — and `next.config.ts`, which is **not** stale: it carries `output: "standalone"`, which `apps/web` does not and the deploy requires. Verified by hash either side of the sync. **The standing rule: sync source from `apps/web` into `deploy/web-new` before every web deploy, or make the script do it.** Until the script does, this is a manual step and therefore still a live risk. |
 | R8 | Solo bus factor across a 15-month accounting build | Accepted | Documented posting map and fixture suite are the only real hedge. |
 
 ---

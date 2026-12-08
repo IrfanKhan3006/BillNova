@@ -67,6 +67,7 @@ interface TenantDetail {
   creditNotesEnabled: boolean;
   debitNotesEnabled: boolean;
   challansEnabled: boolean;
+  accountingEnabled: boolean;
   businessType: string;
   trackInventory: boolean;
   theme: string;
@@ -334,6 +335,7 @@ export default function TenantDetailPage({ params }: PageProps) {
     { label: 'Delivery Challans', key: 'challansEnabled', val: tenant.challansEnabled === true },
     { label: 'Credit Notes', key: 'creditNotesEnabled', val: tenant.creditNotesEnabled === true },
     { label: 'Debit Notes', key: 'debitNotesEnabled', val: tenant.debitNotesEnabled === true },
+    { label: 'Accounting (Ledger)', key: 'accountingEnabled', val: tenant.accountingEnabled === true },
     {
       label: tenant.trackInventory !== false ? 'Track Stock / Qty' : 'Stock (Service Mode)',
       key: 'trackInventory',
