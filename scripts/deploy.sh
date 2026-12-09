@@ -282,9 +282,21 @@ verify_api() {
 verify_web() {
   step "Verifying web at $WEB_URL"
   local code bad=0 n=0
+
+  # Every page fetch here is cache-busted, and that is not belt-and-braces.
+  #
+  # Next marks a statically prerendered page `s-maxage=31536000` and Hostinger's
+  # CDN honours it, so a plain GET can return HTML from the PREVIOUS build —
+  # 23 hours stale, in the case that taught us this. That HTML names chunks the
+  # new build does not contain, so verification reported "2 of 13 assets
+  # failed" on a deploy that was in fact perfect. The reverse is worse: a
+  # genuinely broken deploy would be signed off against a cached good page.
+  local cb="cb=$(date +%s)$RANDOM"
+  local nc=(-H 'Cache-Control: no-cache' -H 'Pragma: no-cache')
+
   for p in / /login /pricing /invoices /billing; do
     for i in 1 2 3; do
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 40 "$WEB_URL$p" || true)
+      code=$(curl -s "${nc[@]}" -o /dev/null -w '%{http_code}' --max-time 40 "$WEB_URL$p?$cb" || true)
       [ "$code" = 200 ] && break; sleep 6
     done
     [ "$code" = 200 ] || die "$p returned $code"
@@ -292,7 +304,7 @@ verify_web() {
   done
 
   # 200 on a page is NOT enough — check every asset it asks for.
-  curl -s --max-time 40 "$WEB_URL/login" > "$STAGE/page.html"
+  curl -s "${nc[@]}" --max-time 40 "$WEB_URL/login?$cb" > "$STAGE/page.html"
   while IFS= read -r a; do
     [ -z "$a" ] && continue
     n=$((n+1))

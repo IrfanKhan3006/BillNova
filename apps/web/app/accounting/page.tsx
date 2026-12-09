@@ -73,7 +73,17 @@ export default function AccountingPage() {
   const [to, setTo] = useState(fy.to);
   const [which, setWhich] = useState<'DEBTORS' | 'CREDITORS'>('DEBTORS');
 
-  const [data, setData] = useState<any>(null);
+  /**
+   * The loaded statement, tagged with the tab it was fetched for.
+   *
+   * Tagging matters: switching tab re-renders immediately but the fetch
+   * resolves later, so for one render the new tab would otherwise be handed
+   * the PREVIOUS tab's response. The shapes differ -- a Trial Balance has no
+   * `expenses` -- so the new panel read undefined and threw, taking the whole
+   * page down with it. Rendering only when the tag matches makes that
+   * impossible rather than merely unlikely.
+   */
+  const [payload, setPayload] = useState<{ tab: Tab; data: any } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notEnabled, setNotEnabled] = useState(false);
@@ -93,7 +103,7 @@ export default function AccountingPage() {
       } else {
         result = await api.get(`/accounting/${tab}`, params);
       }
-      setData(result);
+      setPayload({ tab, data: result });
       setNotEnabled(false);
     } catch (err) {
       if (isNotEnabledError(err)) {
@@ -101,7 +111,7 @@ export default function AccountingPage() {
       } else {
         setError(err instanceof Error ? err.message : 'Could not load this statement');
       }
-      setData(null);
+      setPayload(null);
     } finally {
       setLoading(false);
     }
@@ -110,6 +120,9 @@ export default function AccountingPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  /** Only ever the active tab's own response. Null while a switch is in flight. */
+  const data = payload && payload.tab === tab ? payload.data : null;
 
   // ── CSV ───────────────────────────────────────────────────────────────────
   const exportCsv = () => {
@@ -162,8 +175,8 @@ export default function AccountingPage() {
       downloadCsv(
         `day-book_${stamp}.csv`,
         ['Date', 'Voucher', 'Number', 'Ledger', 'Debit', 'Credit', 'Narration'],
-        data.entries.flatMap((e: any) =>
-          e.lines.map((l: any) => [
+        (data.entries ?? []).flatMap((e: any) =>
+          (e.lines ?? []).map((l: any) => [
             formatDate(e.date),
             e.voucherType,
             e.voucherNumber,
@@ -315,9 +328,9 @@ export default function AccountingPage() {
               <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
               <span>{error}</span>
             </div>
-          ) : loading && !data ? (
+          ) : !data ? (
             <Skeleton />
-          ) : !data ? null : (
+          ) : (
             <>
               {tab === 'trial-balance' && <TrialBalance data={data} />}
               {tab === 'profit-and-loss' && <ProfitAndLoss data={data} />}
@@ -424,7 +437,8 @@ function TieBadge({ ok, label, difference }: { ok: boolean; label: string; diffe
 // ── Trial Balance ───────────────────────────────────────────────────────────
 
 function TrialBalance({ data }: { data: any }) {
-  if (!data.rows.length) return <Empty />;
+  const rows = data?.rows ?? [];
+  if (!rows.length) return <Empty />;
   return (
     <Card
       title="Trial Balance"
@@ -441,7 +455,7 @@ function TrialBalance({ data }: { data: any }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-            {data.rows.map((r: any) => (
+            {rows.map((r: any) => (
               <tr key={r.ledger} className="hover:bg-zinc-50 dark:hover:bg-zinc-900/60">
                 <td className="px-4 py-2.5 font-medium">
                   <LedgerLink code={r.ledger} name={r.name} />
@@ -484,11 +498,11 @@ function ProfitAndLoss({ data }: { data: any }) {
   return (
     <div className="space-y-4">
       {/* The stock warning. Roadmap R9 — see the note below. */}
-      <StockCaveat expenses={data.expenses} />
+      <StockCaveat expenses={data?.expenses ?? []} />
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Section title="Income" rows={data.income} total={data.totalIncome} tone="emerald" />
-        <Section title="Expenses" rows={data.expenses} total={data.totalExpenses} tone="rose" />
+        <Section title="Income" rows={data?.income ?? []} total={data?.totalIncome ?? 0} tone="emerald" />
+        <Section title="Expenses" rows={data?.expenses ?? []} total={data?.totalExpenses ?? 0} tone="rose" />
       </div>
 
       <div
@@ -530,7 +544,7 @@ function ProfitAndLoss({ data }: { data: any }) {
  * rather than letting someone read a loss and panic.
  */
 function StockCaveat({ expenses }: { expenses: any[] }) {
-  const purchases = expenses.find((e) => e.ledger === 'PURCHASES');
+  const purchases = (expenses ?? []).find((e) => e.ledger === 'PURCHASES');
   if (!purchases || Number(purchases.amount) === 0) return null;
 
   return (
@@ -559,6 +573,7 @@ function Section({
   total: number;
   tone: 'emerald' | 'rose';
 }) {
+  rows = rows ?? [];
   return (
     <Card title={title}>
       {!rows.length ? (
@@ -614,11 +629,11 @@ function BalanceSheet({ data }: { data: any }) {
       </div>
       <div className="grid gap-4 md:grid-cols-2">
         <Card title="Assets">
-          <SimpleRows rows={data.assets} />
+          <SimpleRows rows={data?.assets ?? []} />
           <Total label="Total Assets" value={data.totalAssets} />
         </Card>
         <Card title="Liabilities & Equity">
-          <SimpleRows rows={[...data.liabilities, ...data.equity]} />
+          <SimpleRows rows={[...(data?.liabilities ?? []), ...(data?.equity ?? [])]} />
           {Number(data.netProfit) !== 0 && (
             <div className="flex items-center justify-between border-t border-zinc-100 dark:border-zinc-800 px-4 py-2.5 text-sm">
               <span className="italic text-zinc-600 dark:text-zinc-400">
@@ -640,6 +655,7 @@ function BalanceSheet({ data }: { data: any }) {
 }
 
 function SimpleRows({ rows }: { rows: any[] }) {
+  rows = rows ?? [];
   if (!rows.length) {
     return <p className="px-4 py-6 text-center text-xs text-zinc-500">Nothing to show</p>;
   }
@@ -673,18 +689,19 @@ function Total({ label, value }: { label: string; value: number }) {
 // ── Day Book ────────────────────────────────────────────────────────────────
 
 function DayBook({ data }: { data: any }) {
-  if (!data.entries.length) return <Empty />;
+  const entries = data?.entries ?? [];
+  if (!entries.length) return <Empty />;
   return (
     <Card
       title="Day Book"
       right={
         <span className="text-[10px] font-semibold text-zinc-500">
-          {data.entries.length} of {data.total} vouchers
+          {entries.length} of {data?.total ?? 0} vouchers
         </span>
       }
     >
       <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
-        {data.entries.map((e: any) => (
+        {entries.map((e: any) => (
           <div key={e.id} className="px-4 py-3">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-mono text-zinc-500">{formatDate(e.date)}</span>
@@ -716,7 +733,7 @@ function DayBook({ data }: { data: any }) {
             )}
             <table className="mt-2 w-full text-xs">
               <tbody>
-                {e.lines.map((l: any, i: number) => (
+                {(e.lines ?? []).map((l: any, i: number) => (
                   <tr key={i}>
                     <td className="py-1 pl-4 text-zinc-600 dark:text-zinc-300">
                       <LedgerLink code={l.ledger} name={l.name} />
@@ -741,13 +758,14 @@ function DayBook({ data }: { data: any }) {
 // ── Party balances ──────────────────────────────────────────────────────────
 
 function PartyBalances({ data, which }: { data: any; which: string }) {
-  if (!data.rows.length) return <Empty />;
+  const rows = data?.rows ?? [];
+  if (!rows.length) return <Empty />;
   return (
     <Card
       title={which === 'DEBTORS' ? 'Receivable from customers' : 'Payable to suppliers'}
       right={
         <span className="text-[10px] font-semibold text-zinc-500">
-          via control ledger {data.ledger}
+          via control ledger {data?.ledger ?? ''}
         </span>
       }
     >
@@ -761,7 +779,7 @@ function PartyBalances({ data, which }: { data: any; which: string }) {
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-          {data.rows.map((r: any) => (
+          {rows.map((r: any) => (
             <tr key={r.partyId ?? 'none'} className="hover:bg-zinc-50 dark:hover:bg-zinc-900/60">
               <td className="px-4 py-2.5">
                 <span className="font-medium">{r.name}</span>
@@ -785,7 +803,7 @@ function PartyBalances({ data, which }: { data: any; which: string }) {
               Total
             </td>
             <td className="px-4 py-3 text-right font-mono tabular-nums">
-              {formatAmount(data.total)}
+              {formatAmount(data?.total ?? 0)}
             </td>
           </tr>
         </tfoot>
@@ -797,7 +815,7 @@ function PartyBalances({ data, which }: { data: any; which: string }) {
 // ── Chart of accounts ───────────────────────────────────────────────────────
 
 function ChartOfAccounts({ groups }: { groups: any[] }) {
-  if (!groups?.length) return <Empty />;
+  if (!Array.isArray(groups) || !groups.length) return <Empty />;
   return (
     <Card title="Chart of Accounts">
       <div className="p-2">
