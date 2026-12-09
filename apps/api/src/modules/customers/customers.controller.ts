@@ -47,6 +47,15 @@ class CreateCustomerDto {
   @IsString()
   gstin?: string;
 
+  /**
+   * The GST state code, which is the place of supply. Validated against the
+   * state master in the service, not here: a two-character @Length check
+   * accepts "AB" and that is exactly how a wrong state code gets stored.
+   */
+  @IsOptional()
+  @IsString()
+  stateCode?: string;
+
   @IsOptional()
   @IsString()
   notes?: string;
@@ -86,6 +95,15 @@ class UpdateCustomerDto {
   @IsOptional()
   @IsString()
   gstin?: string;
+
+  /**
+   * The GST state code, which is the place of supply. Validated against the
+   * state master in the service, not here: a two-character @Length check
+   * accepts "AB" and that is exactly how a wrong state code gets stored.
+   */
+  @IsOptional()
+  @IsString()
+  stateCode?: string;
 
   @IsOptional()
   @IsString()

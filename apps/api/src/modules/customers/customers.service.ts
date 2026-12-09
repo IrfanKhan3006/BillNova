@@ -2,6 +2,10 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { plain } from '@billnova/billing-engine';
 
 import { PrismaService } from '../../database/prisma.service';
+import {
+  resolvePartyGst,
+  resolvePartyGstPatch,
+} from '../../common/utils/party-gst.util';
 
 @Injectable()
 export class CustomersService {
@@ -40,6 +44,10 @@ export class CustomersService {
   }
 
   async create(tenantId: string, data: any) {
+    // The place of supply lives or dies here: this path wrote `gstin` and
+    // never wrote `stateCode`, which is why no live customer had one.
+    const gst = resolvePartyGst(data);
+
     return this.prisma.customer.create({
       data: {
         tenantId,
@@ -47,7 +55,8 @@ export class CustomersService {
         email: data.email,
         phone: data.phone,
         address: data.address,
-        gstin: data.gstin,
+        gstin: gst.gstin,
+        stateCode: gst.stateCode,
         notes: data.notes,
         age: data.age,
         gender: data.gender,
@@ -66,7 +75,7 @@ export class CustomersService {
         email: data.email,
         phone: data.phone,
         address: data.address,
-        gstin: data.gstin,
+        ...resolvePartyGstPatch(data),
         notes: data.notes,
         age: data.age,
         gender: data.gender,

@@ -18,6 +18,10 @@ import {
   loadProductMap,
   resolveDocumentGst,
 } from '../../common/utils/document-number.util';
+import {
+  resolvePartyGst,
+  resolvePartyGstPatch,
+} from '../../common/utils/party-gst.util';
 import { PrismaService } from '../../database/prisma.service';
 import { PostingService } from '../accounting/posting.service';
 import {
@@ -193,11 +197,17 @@ export class PurchasesService {
         if (existingVendor) {
           vendorId = existingVendor.id;
         } else {
+          // This path wrote the GSTIN and skipped stateCode, which put a
+          // vendor created from a bill in the same state as every customer:
+          // no place of supply, so the purchase resolves as UNKNOWN.
+          const inlineGst = resolvePartyGst({ gstin: vendorGstin });
+
           const newVendor = await tx.vendor.create({
             data: {
               tenantId,
               name: vendorName.trim(),
-              gstin: vendorGstin?.trim() || null,
+              gstin: inlineGst.gstin,
+              stateCode: inlineGst.stateCode,
               phone: vendorPhone?.trim() || null,
               address: vendorAddress?.trim() || null,
               bankAccountName: data.vendorBankAccountName?.trim() || null,
@@ -551,8 +561,10 @@ export class PurchasesService {
         email: email?.trim() || null,
         phone: phone?.trim() || null,
         address: address?.trim() || null,
-        gstin: gstin?.trim() || null,
-        stateCode: stateCode?.trim() || (gstin ? gstin.slice(0, 2) : null),
+        // Was `gstin.slice(0, 2)`, which stored "AB" for a malformed GSTIN
+        // and any two characters for a typo. Derivation now goes through the
+        // state master and a bad GSTIN is refused instead of stored.
+        ...resolvePartyGst({ gstin, stateCode }),
         bankAccountName: bankAccountName?.trim() || null,
         bankAccountNumber: bankAccountNumber?.trim() || null,
         bankIfsc: bankIfsc?.trim()?.toUpperCase() || null,
@@ -590,10 +602,7 @@ export class PurchasesService {
         ...(email !== undefined && { email: email?.trim() || null }),
         ...(phone !== undefined && { phone: phone?.trim() || null }),
         ...(address !== undefined && { address: address?.trim() || null }),
-        ...(gstin !== undefined && { gstin: gstin?.trim() || null }),
-        ...(stateCode !== undefined && {
-          stateCode: stateCode?.trim() || null,
-        }),
+        ...resolvePartyGstPatch({ gstin, stateCode }),
         ...(bankAccountName !== undefined && {
           bankAccountName: bankAccountName?.trim() || null,
         }),
