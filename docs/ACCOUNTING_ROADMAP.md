@@ -373,6 +373,25 @@ Three things follow, and they reorder the work:
 
 **Order of work, therefore:** customer/tenant GST capture and state-code backfill → UQC derivation from `Product.unit` → seeded HSN/SAC master with validation → rate-slab registers. GSTR-1 after all four, not before.
 
+| Workstream 1 task | Status |
+|---|---|
+| State master in the engine | **Done** — `billing-engine/src/states.ts`, 38 allotted codes, `checkGstin`, 27 tests |
+| Capture on every party write path | **Done** — one shared `resolvePartyGst`, 19 tests. Four paths disagreed; three were wrong |
+| State picker on the customer form | **Done** — derives from the GSTIN as it is typed |
+| Backfill existing parties | **Done, applied on dev** — 9 filled, 4 unparseable GSTINs reported, 84 parties without a GSTIN, 0 conflicts, second run a no-op |
+| UQC derivation from `Product.unit` | Next |
+| Seeded HSN/SAC master | Not started |
+| Rate-slab registers | Not started |
+| Decide the 10% and 2% lines | Open — two invoice lines carry rates no GST slab allows |
+
+**The capture bug was wider than the measurement suggested.** Four write paths touched these fields and only one was right. `customers.service` wrote `gstin` and never wrote `stateCode` at all, which is the 0-of-49. `createVendor` derived the code as `gstin.slice(0, 2)` with no validation, so a malformed GSTIN stored two arbitrary characters as a state. The vendor created inline from a purchase bill wrote the GSTIN and skipped the state code, reproducing the customers bug on the vendor side. Only `business.service`, for the tenant's own profile, did it properly — via a GSTIN verification call that already exists and that Phase 2's GSTIN validation should reuse rather than replace.
+
+Two decisions worth recording because a later change will want to undo them:
+
+1. **`checkGstin` validates shape and the state master, deliberately not the check digit.** The 15th character is a mod-36 checksum; rejecting on it would refuse a GSTIN a user has read correctly off a supplier's invoice if our own character table is wrong, and a refused real GSTIN is a worse failure than an accepted fake one when the portal will check it anyway. A test asserts a bad check digit is *accepted*, so the decision has to be argued with rather than quietly "fixed".
+
+2. **The backfill derives from the GSTIN only, never from an address, and never recomputes a document.** 84 of 97 parties have no GSTIN and are reported rather than guessed at — a walk-in retail customer has no state code and needs none until someone records where the goods went. Recomputing historic splits against newly-known state codes is a separate script and a separate decision, because turning a CGST/SGST document into an IGST one changes a figure a customer has already been given.
+
 Scope as planned: GST configuration per tenant; HSN/SAC master with UQC; rate-slab registers; GSTR-1 and GSTR-3B as portal-schema JSON plus Excel; GSTR-2A/2B import and reconciliation; ITC tracking; TDS/TCS. **E-Invoice and E-Way Bill last** — they need a GSP/IRP provider, credential storage, idempotent IRN generation with retry, and cancellation windows. Build them as an outbound adapter with a sandbox stub so vendor onboarding never blocks the rest.
 **Done when** a GSTR-1 JSON generated from real tenant data is accepted by the portal's offline validation utility without manual edit.
 
