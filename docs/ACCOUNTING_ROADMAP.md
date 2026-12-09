@@ -350,7 +350,28 @@ Closed deliberately with three items open, because none of them is code and none
 
 ### Phase 2 — Indian taxation · ~12–16 weeks · **STARTED 9 Dec 2026**
 
-**Workstream 1, in progress: GST configuration, HSN/SAC master, rate-slab registers.** Chosen as the first piece because everything else in the phase reads from it: a GSTR-1 generator cannot be written at all until every line can state an HSN or SAC code and a UQC, and the rate-slab registers are the readable intermediate that makes a return's figures checkable by hand before any portal schema is involved. Today `Product.hsnCode` is a free-text field with no validation and no UQC anywhere, and the tax split computed in Phase 0 records `basis: 'UNKNOWN'` on 182 of 252 backfilled documents for want of a state code — so the masters have to come first and the unknowns have to become answerable.
+**Workstream 1, in progress: GST configuration, HSN/SAC master, rate-slab registers.** Chosen as the first piece because everything else in the phase reads from it, and because the rate-slab registers are the readable intermediate that makes a return's figures checkable by hand before any portal schema is involved.
+
+The schema is further along than this plan first said, and the data is further behind. **Phase 0 already added `hsnCode` and `uqc` to every document line table** — an earlier draft of this section claimed there was "no UQC anywhere", which was wrong; the columns exist on all eight line models. What does not exist is a master, any validation, or the data itself. Measured on the dev branch, 9 Dec:
+
+| Field | State |
+|---|---|
+| `invoice_items.hsnCode` | 162 of 174 lines empty |
+| `invoice_items.uqc` | **171 of 174 lines empty** |
+| `products.hsnCode` | **46 of 46 empty — every product, no exceptions** |
+| `Tenant.gstin` / `stateCode` | 6 of 17 tenants have them |
+| `Customer.stateCode` | **0 of 49 customers have one** (11 have a GSTIN) |
+| `taxRate` on lines | 5%, 0% and 18% as expected — plus **10% and 2%, which are not GST slabs** |
+
+Three things follow, and they reorder the work:
+
+1. **`Customer.stateCode` at zero is the real blocker, not the HSN master.** It is the reason Phase 0's split records `basis: 'UNKNOWN'` on 182 of 252 documents: with no state code there is no place of supply, so intra- vs inter-state cannot be determined and a GSTR-1 generator must refuse the row rather than guess. A perfect HSN master on top of 182 undetermined documents still produces no return. Capture and backfill this first.
+
+2. **The empty columns are a migration problem, not a form problem.** Every product lacking an HSN code means the master cannot be populated by validation alone — a tenant with 46 products will not fill them in because a new field appeared. The master needs a seeded HSN/SAC list to pick from, and the UQC needs to derive from `Product.unit`, which is already clean: only five values in use (PCS, KG, LTR, BOX, MTR), all of which map to a statutory UQC. That mapping is a day's work and fills 171 lines without asking anyone anything.
+
+3. **The 10% and 2% lines are a data-quality finding to settle before any register is built.** Two lines carry rates that no GST slab allows. A rate-slab register will either hide them or show a slab that does not exist; both are wrong. Decide whether they are test data to correct or a real rate entered by hand, and constrain the field afterwards.
+
+**Order of work, therefore:** customer/tenant GST capture and state-code backfill → UQC derivation from `Product.unit` → seeded HSN/SAC master with validation → rate-slab registers. GSTR-1 after all four, not before.
 
 Scope as planned: GST configuration per tenant; HSN/SAC master with UQC; rate-slab registers; GSTR-1 and GSTR-3B as portal-schema JSON plus Excel; GSTR-2A/2B import and reconciliation; ITC tracking; TDS/TCS. **E-Invoice and E-Way Bill last** — they need a GSP/IRP provider, credential storage, idempotent IRN generation with retry, and cancellation windows. Build them as an outbound adapter with a sandbox stub so vendor onboarding never blocks the rest.
 **Done when** a GSTR-1 JSON generated from real tenant data is accepted by the portal's offline validation utility without manual edit.
