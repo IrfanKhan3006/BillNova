@@ -9,6 +9,7 @@ import {
 } from './money';
 import {
   DocumentType,
+  EntrySourceType,
   JournalEntry,
   JournalLine,
   Side,
@@ -300,7 +301,9 @@ export const DEFAULT_POSTING_RULES: Record<DocumentType, PostingRule> = {
 /** Thrown when an entry would not balance. Never caught by the engine. */
 export class UnbalancedEntryError extends Error {
   constructor(
-    readonly sourceType: DocumentType,
+    // Widened from `DocumentType`: a reversal or an opening-balance entry can
+    // be unbalanced too, and those are not document-sourced.
+    readonly sourceType: EntrySourceType,
     readonly sourceId: string,
     readonly debit: Decimal,
     readonly credit: Decimal,

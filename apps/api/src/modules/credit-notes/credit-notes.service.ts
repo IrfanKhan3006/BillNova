@@ -6,11 +6,14 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { PostingService } from '../accounting/posting.service';
+import { creditNoteDoc } from '../accounting/document-posting';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import {
   generateDocumentNumber,
   computeDocumentTotals,
   ensureShareToken,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 
 const TENANT_HEADER = {
@@ -37,6 +40,7 @@ export class CreditNotesService {
   constructor(
     private prisma: PrismaService,
     private fiscalYears: FiscalYearService,
+    private posting: PostingService,
   ) {}
 
   async list(
@@ -272,6 +276,17 @@ export class CreditNotesService {
         }
       }
 
+      // The note comes out of the books by reversal, dated to the note's own
+      // date -- which the period lock above has already confirmed is open --
+      // so the Day Book keeps showing that the credit was raised and undone.
+      await this.posting.reverseDocument(tx, {
+        tenantId,
+        sourceType: 'CREDIT_NOTE',
+        sourceId: note.id,
+        date: note.date,
+        narration: `${note.creditNoteNumber} cancelled`,
+      });
+
       return tx.creditNote.update({
         where: { id: note.id },
         data: {
@@ -321,11 +336,14 @@ export class CreditNotesService {
 
       if (Array.isArray(data.items) && data.items.length > 0) {
         const products = await this.loadProducts(tx, tenantId, data.items);
+        // Reused, not re-derived: the note still has to mirror the tax the
+        // bill charged.
         const totals = computeDocumentTotals(
           data.items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'salesPrice',
+          existing.isInterState,
         );
 
         await tx.creditNoteItem.deleteMany({ where: { creditNoteId: id } });
@@ -333,7 +351,8 @@ export class CreditNotesService {
         scalarUpdate.subTotal = totals.subTotal;
         scalarUpdate.taxAmount = totals.taxAmount;
         scalarUpdate.discountAmount = totals.discountAmount;
-        scalarUpdate.totalAmount = Math.round(totals.totalAmount);
+        scalarUpdate.roundOff = totals.roundOff;
+        scalarUpdate.totalAmount = totals.totalAmount;
         scalarUpdate.items = { create: totals.items };
       }
 
@@ -450,6 +469,16 @@ export class CreditNotesService {
       throw new NotFoundException('Tenant profile not found.');
     }
 
+    // Resolved here rather than in `create`, because this method is the funnel
+    // for the convert-from-invoice path too and that one never loaded it.
+    const customer = await tx.customer.findFirst({
+      where: { id: data.customerId, tenantId, deletedAt: null },
+      select: { id: true, gstin: true, stateCode: true },
+    });
+    if (!customer) {
+      throw new NotFoundException('Customer not found.');
+    }
+
     // Snapshot the bill reference GST requires, so it survives the bill later
     // being edited or renumbered.
     let invoiceId: string | null = null;
@@ -483,13 +512,49 @@ export class CreditNotesService {
       seriesType: 'CREDIT_NOTE',
     });
 
+    // A credit note is a GSTR-1 document in its own right (table 9B), so its
+    // place of supply and tax split have to be determined exactly as the
+    // bill's were -- not left to the intra-state default.
+    //
+    // When the note credits a bill, the bill's own determination is inherited
+    // rather than re-derived. A note must reverse the tax the bill charged; if
+    // the customer's state code changed between the two, re-deriving would
+    // credit IGST against an invoice that charged CGST+SGST, and the pair would
+    // not net to zero in either the ledger or the return.
+    const credited = invoiceId
+      ? await tx.invoice.findUnique({
+          where: { id: invoiceId },
+          select: {
+            isInterState: true,
+            placeOfSupply: true,
+            isExport: true,
+            supplyType: true,
+          },
+        })
+      : null;
+
+    const gst = resolveDocumentGst({
+      tenant,
+      party: customer,
+      placeOfSupply:
+        credited?.placeOfSupply ?? data.placeOfSupply ?? null,
+      isExport: credited?.isExport ?? Boolean(data.isExport),
+    });
+
+    const isInterState = credited
+      ? credited.isInterState
+      : gst.isInterState;
+
     const products = await this.loadProducts(tx, tenantId, data.items);
     const totals = computeDocumentTotals(
       data.items,
       (item) => products.get(String(item.productId || '')) || null,
       data.discountAmount,
       'salesPrice',
+      isInterState,
     );
+
+    const documentGst = gst.withTotal(totals.totalAmount);
 
     // A note cannot credit more than the bill it is raised against.
     if (invoiceId) {
@@ -497,7 +562,14 @@ export class CreditNotesService {
         where: { id: invoiceId },
         select: { totalAmount: true },
       });
-      if (invoice && totals.totalAmount > invoice.totalAmount + 1) {
+      // `invoice.totalAmount + 1` concatenated rather than added -- a Decimal
+      // reads as a string under `+` -- so a 500.00 bill produced "5001" and
+      // the guard let a note of up to 5001 through. The rupee of tolerance is
+      // for the grand total's own rounding.
+      if (
+        invoice &&
+        compare(totals.totalAmount, sum(invoice.totalAmount, 1)) > 0
+      ) {
         throw new BadRequestException(
           'A credit note cannot be raised for more than the value of the bill it credits.',
         );
@@ -521,9 +593,20 @@ export class CreditNotesService {
         subTotal: totals.subTotal,
         taxAmount: totals.taxAmount,
         discountAmount: totals.discountAmount,
-        // Rounded to the nearest rupee, exactly as a bill's grand total is, so
-        // a full credit against a bill settles it to the paisa.
-        totalAmount: Math.round(totals.totalAmount),
+        // `computeDocumentTotals` already rounds the grand total to the rupee
+        // and returns the difference as `roundOff`, so the extra
+        // `Math.round` that used to be here rounded an already-rounded number
+        // and discarded the record of the difference. Storing `roundOff` is
+        // what lets the note's Round Off posting balance.
+        roundOff: totals.roundOff,
+        totalAmount: totals.totalAmount,
+
+        placeOfSupply: documentGst.placeOfSupply,
+        supplyType: credited?.supplyType ?? documentGst.supplyType,
+        isInterState,
+        isExport: documentGst.isExport,
+        reverseCharge: Boolean(data.reverseCharge),
+
         notes: data.notes?.trim() || null,
         items: { create: totals.items },
       },
@@ -577,6 +660,24 @@ export class CreditNotesService {
         });
       }
     }
+
+    // The note, in the books. Issued only -- a draft note is a proposal, and
+    // stock and the party balance are gated on the same transition, so the
+    // ledger follows the one event rather than inventing a second.
+    //
+    // `note` is re-read rather than used as passed: `issueWithin` is reached
+    // both from a fresh create and from `issue()` on a saved note, and only a
+    // re-read is guaranteed to carry the stored GST heads the posting needs.
+    const forPosting = await tx.creditNote.findUnique({
+      where: { id: note.id },
+      include: { items: true },
+    });
+
+    await this.posting.postDocumentSoftly(tx, {
+      tenantId,
+      doc: creditNoteDoc(forPosting),
+      strict: await this.posting.isStrict(tx, tenantId),
+    });
 
     return tx.creditNote.update({
       where: { id: note.id },

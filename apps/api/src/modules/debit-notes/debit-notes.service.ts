@@ -6,11 +6,14 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { PostingService } from '../accounting/posting.service';
+import { debitNoteDoc } from '../accounting/document-posting';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import {
   generateDocumentNumber,
   computeDocumentTotals,
   ensureShareToken,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 
 const TENANT_HEADER = {
@@ -36,6 +39,7 @@ export class DebitNotesService {
   constructor(
     private prisma: PrismaService,
     private fiscalYears: FiscalYearService,
+    private posting: PostingService,
   ) {}
 
   async list(
@@ -265,6 +269,17 @@ export class DebitNotesService {
         }
       }
 
+      // The note comes out of the books by reversal, dated to the note's own
+      // date -- which the period lock above has already confirmed is open --
+      // so the Day Book keeps showing that the credit was raised and undone.
+      await this.posting.reverseDocument(tx, {
+        tenantId,
+        sourceType: 'DEBIT_NOTE',
+        sourceId: note.id,
+        date: note.date,
+        narration: `${note.debitNoteNumber} cancelled`,
+      });
+
       return tx.debitNote.update({
         where: { id: note.id },
         data: {
@@ -314,11 +329,14 @@ export class DebitNotesService {
 
       if (Array.isArray(data.items) && data.items.length > 0) {
         const products = await this.loadProducts(tx, tenantId, data.items);
+        // Reused, not re-derived -- the note still has to mirror the credit the
+        // bill claimed.
         const totals = computeDocumentTotals(
           data.items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'purchasePrice',
+          existing.isInterState,
         );
 
         await tx.debitNoteItem.deleteMany({ where: { debitNoteId: id } });
@@ -326,7 +344,8 @@ export class DebitNotesService {
         scalarUpdate.subTotal = totals.subTotal;
         scalarUpdate.taxAmount = totals.taxAmount;
         scalarUpdate.discountAmount = totals.discountAmount;
-        scalarUpdate.totalAmount = Math.round(totals.totalAmount);
+        scalarUpdate.roundOff = totals.roundOff;
+        scalarUpdate.totalAmount = totals.totalAmount;
         scalarUpdate.items = { create: totals.items };
       }
 
@@ -448,6 +467,18 @@ export class DebitNotesService {
     let purchaseInvoiceId: string | null = null;
     let originalInvoiceNumber: string | null = null;
     let originalInvoiceDate: Date | null = null;
+    /**
+     * The debited bill's own GST determination, inherited rather than
+     * re-derived. A debit note has to reverse the input credit the bill
+     * claimed; if the supplier's state code changed in between, re-deriving
+     * would reverse IGST credit against a bill that claimed CGST+SGST and the
+     * pair would not net to zero in GSTR-2B.
+     */
+    let debited: {
+      isInterState: boolean;
+      placeOfSupply: string | null;
+      supplyType: string;
+    } | null = null;
 
     if (data.purchaseInvoiceId) {
       const purchase = await tx.purchaseInvoice.findFirst({
@@ -458,6 +489,9 @@ export class DebitNotesService {
           billNumber: true,
           date: true,
           totalAmount: true,
+          isInterState: true,
+          placeOfSupply: true,
+          supplyType: true,
         },
       });
       if (!purchase) {
@@ -470,6 +504,7 @@ export class DebitNotesService {
       // fall back to our internal purchase number when it was not recorded.
       originalInvoiceNumber = purchase.billNumber || purchase.purchaseNumber;
       originalInvoiceDate = purchase.date;
+      debited = purchase;
     }
 
     const { documentNumber } = await generateDocumentNumber(tx, tenantId, {
@@ -481,13 +516,34 @@ export class DebitNotesService {
       seriesType: 'DEBIT_NOTE',
     });
 
+    // On the purchase side the state codes go in the opposite slots to a sale:
+    // the place of supply is ours and the supplier is the other party. Same
+    // reasoning as purchases.service.ts -- backwards, this reverses IGST credit
+    // on a local purchase.
+    const vendor = await tx.vendor.findFirst({
+      where: { id: data.vendorId, tenantId, deletedAt: null },
+      select: { id: true, gstin: true, stateCode: true },
+    });
+
+    const gst = resolveDocumentGst({
+      tenant: vendor,
+      party: tenant,
+      placeOfSupply:
+        debited?.placeOfSupply ?? data.placeOfSupply ?? tenant.stateCode ?? null,
+    });
+
+    const isInterState = debited ? debited.isInterState : gst.isInterState;
+
     const products = await this.loadProducts(tx, tenantId, data.items);
     const totals = computeDocumentTotals(
       data.items,
       (item) => products.get(String(item.productId || '')) || null,
       data.discountAmount,
       'purchasePrice',
+      isInterState,
     );
+
+    const documentGst = gst.withTotal(totals.totalAmount);
 
     // A note cannot debit more than the purchase bill it is raised against.
     if (purchaseInvoiceId) {
@@ -495,7 +551,13 @@ export class DebitNotesService {
         where: { id: purchaseInvoiceId },
         select: { totalAmount: true },
       });
-      if (purchase && totals.totalAmount > purchase.totalAmount + 1) {
+      // Same Decimal-concatenation defect as the credit-note guard: a Decimal
+      // under `+` reads as a string, so "5001" stood in for 501 and the check
+      // was an order of magnitude too permissive.
+      if (
+        purchase &&
+        compare(totals.totalAmount, sum(purchase.totalAmount, 1)) > 0
+      ) {
         throw new BadRequestException(
           'A debit note cannot be raised for more than the value of the purchase bill it debits.',
         );
@@ -519,9 +581,18 @@ export class DebitNotesService {
         subTotal: totals.subTotal,
         taxAmount: totals.taxAmount,
         discountAmount: totals.discountAmount,
-        // Rounded to the nearest rupee, exactly as a bill's grand total is, so
-        // a full credit against a bill settles it to the paisa.
-        totalAmount: Math.round(totals.totalAmount),
+        // `computeDocumentTotals` already rounds to the rupee and returns the
+        // difference as `roundOff`; the extra `Math.round` that used to be here
+        // rounded an already-rounded number and threw the difference away.
+        roundOff: totals.roundOff,
+        totalAmount: totals.totalAmount,
+
+        placeOfSupply: documentGst.placeOfSupply,
+        supplyType: debited?.supplyType ?? documentGst.supplyType,
+        isInterState,
+        isExport: documentGst.isExport,
+        reverseCharge: Boolean(data.reverseCharge),
+
         notes: data.notes?.trim() || null,
         items: { create: totals.items },
       },
@@ -579,6 +650,24 @@ export class DebitNotesService {
         });
       }
     }
+
+    // The note, in the books. Issued only -- a draft note is a proposal, and
+    // stock and the party balance are gated on the same transition, so the
+    // ledger follows the one event rather than inventing a second.
+    //
+    // `note` is re-read rather than used as passed: `issueWithin` is reached
+    // both from a fresh create and from `issue()` on a saved note, and only a
+    // re-read is guaranteed to carry the stored GST heads the posting needs.
+    const forPosting = await tx.debitNote.findUnique({
+      where: { id: note.id },
+      include: { items: true },
+    });
+
+    await this.posting.postDocumentSoftly(tx, {
+      tenantId,
+      doc: debitNoteDoc(forPosting),
+      strict: await this.posting.isStrict(tx, tenantId),
+    });
 
     return tx.debitNote.update({
       where: { id: note.id },

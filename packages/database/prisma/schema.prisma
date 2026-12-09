@@ -90,6 +90,18 @@ model Tenant {
   debitNotesEnabled     Boolean @default(false)
   challansEnabled       Boolean @default(false)
 
+  /**
+   * Double-entry accounting: the Day Book, General Ledger, Trial Balance, P&L
+   * and Balance Sheet.
+   * Off by default, and deliberately *not* a switch on posting. Every tenant's
+   * documents post to the ledger from the day this ships, so the ledger is
+   * complete and the backfill is real; this flag only decides whether the
+   * tenant can see the statements. The default chart of accounts has not been
+   * reviewed by a practising CA (roadmap R6), and an un-reviewed Balance Sheet
+   * is not something to put in front of a business.
+   */
+  accountingEnabled Boolean @default(false)
+
   // Business Type & Inventory Setting
   businessType   String  @default("RETAIL") // "RETAIL", "SERVICES_TRAVEL", "WHOLESALE", "MANUFACTURING", "SERVICES_GENERAL", "SALOON", "CLINIC"
   trackInventory Boolean @default(true)
@@ -122,6 +134,12 @@ model Tenant {
   stockMovements    StockMovement[]
   numberSeries      NumberSeries[]
   fiscalYears       FiscalYear[]
+  ledgerGroups      LedgerGroup[]
+  ledgers           Ledger[]
+  vouchers          Voucher[]
+  journalEntries    JournalEntry[]
+  journalLines      JournalLine[]
+  postingMapEntries PostingMapEntry[]
 
   @@map("tenants")
 }
@@ -280,7 +298,15 @@ model Product {
   description   String?
   salesPrice    Decimal   @default(0) @db.Decimal(18, 2)
   purchasePrice Decimal   @default(0) @db.Decimal(18, 2)
-  taxRate       Decimal   @default(0) // Tax percentage (e.g. 18 for 18% GST) @db.Decimal(9, 4)
+  // Tax percentage, e.g. 18 for 18% GST.
+  //
+  // The `@db.Decimal(9, 4)` used to sit at the end of the trailing comment on
+  // this line, where Prisma never saw it. The money_to_decimal migration set
+  // the column to DECIMAL(9,4) in Postgres, so the database and the generated
+  // client disagreed: Prisma mapped a bare `Decimal` to DECIMAL(65,30). This
+  // was the one real drift in the Phase 0 schema and the comment is why the
+  // audit missed it -- `grep '@db.Decimal'` matched the line.
+  taxRate       Decimal   @default(0) @db.Decimal(9, 4)
   unit          String    @default("PCS") // PCS, BOX, KG, LTR etc.
   stock         Decimal   @default(0) @db.Decimal(18, 4)
   isService     Boolean   @default(false)
@@ -701,9 +727,28 @@ model Quotation {
   taxAmount       Decimal         @default(0) @db.Decimal(18, 2)
   discountAmount  Decimal         @default(0) @db.Decimal(18, 2)
   totalAmount     Decimal         @default(0) @db.Decimal(18, 2)
-  paymentTerms    String?
-  deliveryTerms   String?
-  notes           String?
+
+  // ─── Rounding and document-level GST ──────────────────────────────────────
+  // roundOff: the difference between the rupee-rounded grand total and the
+  // exact subTotal + taxAmount. `invoices` and `purchase_invoices` have
+  // carried it since the Week 1 fix; these types rounded their total without
+  // recording where the difference went, so `totalAmount` did not equal
+  // `subTotal + taxAmount` on a stored row. Under double entry that
+  // difference has to be a Round Off posting, so it has to be stored.
+  //
+  // The GST fields mirror `invoices`: whether a supply is inter-state is
+  // derived once, from the tenant's state code versus the place of supply, and
+  // never re-decided by a service or the UI.
+  roundOff      Decimal @default(0) @db.Decimal(18, 2)
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
+  paymentTerms  String?
+  deliveryTerms String?
+  notes         String?
 
   // Public share link token (/doc?s=<token>), used by WhatsApp sharing
   shareToken String? @unique
@@ -739,6 +784,31 @@ model QuotationItem {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // The same heads `invoice_items` carries. They are here for two reasons.
+  //
+  // First, correctness: `computeDocumentTotals` returns these fields for every
+  // document type, and every service passes its result straight into a nested
+  // `create`. Without the columns Prisma rejects the whole write, so the
+  // document type could not be saved at all.
+  //
+  // Second, a credit note is a GSTR-1 document in its own right (table 9B). A
+  // note without its heads split out cannot be reported, which means the
+  // return it belongs to cannot be filed from this data.
+  //
+  // `taxableValue` is the line after discount and before tax -- what the HSN
+  // summary reports. CGST + SGST + IGST equals `taxAmount` exactly; see
+  // packages/billing-engine/src/gst.ts for why the odd paisa goes to SGST.
+  taxableValue   Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  igstRate       Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  cessRate       Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount     Decimal @default(0) @db.Decimal(18, 2)
+  uqc            String?
 
   quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
   product   Product?  @relation(fields: [productId], references: [id])
@@ -760,9 +830,28 @@ model SalesOrder {
   taxAmount            Decimal          @default(0) @db.Decimal(18, 2)
   discountAmount       Decimal          @default(0) @db.Decimal(18, 2)
   totalAmount          Decimal          @default(0) @db.Decimal(18, 2)
-  paymentTerms         String?
-  deliveryTerms        String?
-  notes                String?
+
+  // ─── Rounding and document-level GST ──────────────────────────────────────
+  // roundOff: the difference between the rupee-rounded grand total and the
+  // exact subTotal + taxAmount. `invoices` and `purchase_invoices` have
+  // carried it since the Week 1 fix; these types rounded their total without
+  // recording where the difference went, so `totalAmount` did not equal
+  // `subTotal + taxAmount` on a stored row. Under double entry that
+  // difference has to be a Round Off posting, so it has to be stored.
+  //
+  // The GST fields mirror `invoices`: whether a supply is inter-state is
+  // derived once, from the tenant's state code versus the place of supply, and
+  // never re-decided by a service or the UI.
+  roundOff      Decimal @default(0) @db.Decimal(18, 2)
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
+  paymentTerms  String?
+  deliveryTerms String?
+  notes         String?
 
   // Ship-to party (the "ship-to" of the PDF; may differ from the customer)
   shipToName    String?
@@ -806,6 +895,31 @@ model SalesOrderItem {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // The same heads `invoice_items` carries. They are here for two reasons.
+  //
+  // First, correctness: `computeDocumentTotals` returns these fields for every
+  // document type, and every service passes its result straight into a nested
+  // `create`. Without the columns Prisma rejects the whole write, so the
+  // document type could not be saved at all.
+  //
+  // Second, a credit note is a GSTR-1 document in its own right (table 9B). A
+  // note without its heads split out cannot be reported, which means the
+  // return it belongs to cannot be filed from this data.
+  //
+  // `taxableValue` is the line after discount and before tax -- what the HSN
+  // summary reports. CGST + SGST + IGST equals `taxAmount` exactly; see
+  // packages/billing-engine/src/gst.ts for why the odd paisa goes to SGST.
+  taxableValue   Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  igstRate       Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  cessRate       Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount     Decimal @default(0) @db.Decimal(18, 2)
+  uqc            String?
 
   salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
   product    Product?   @relation(fields: [productId], references: [id])
@@ -826,10 +940,29 @@ model PurchaseOrder {
   taxAmount            Decimal             @default(0) @db.Decimal(18, 2)
   discountAmount       Decimal             @default(0) @db.Decimal(18, 2)
   totalAmount          Decimal             @default(0) @db.Decimal(18, 2)
-  paymentTerms         String?
-  deliveryAddress      String?
-  termsAndConditions   String?
-  notes                String?
+
+  // ─── Rounding and document-level GST ──────────────────────────────────────
+  // roundOff: the difference between the rupee-rounded grand total and the
+  // exact subTotal + taxAmount. `invoices` and `purchase_invoices` have
+  // carried it since the Week 1 fix; these types rounded their total without
+  // recording where the difference went, so `totalAmount` did not equal
+  // `subTotal + taxAmount` on a stored row. Under double entry that
+  // difference has to be a Round Off posting, so it has to be stored.
+  //
+  // The GST fields mirror `invoices`: whether a supply is inter-state is
+  // derived once, from the tenant's state code versus the place of supply, and
+  // never re-decided by a service or the UI.
+  roundOff      Decimal @default(0) @db.Decimal(18, 2)
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
+  paymentTerms       String?
+  deliveryAddress    String?
+  termsAndConditions String?
+  notes              String?
 
   // Step 5 of the PDF: review and approve before sending to the supplier
   approvedByName String?
@@ -869,6 +1002,31 @@ model PurchaseOrderItem {
   discountAmount  Decimal @default(0) @db.Decimal(18, 2)
   total           Decimal @default(0) @db.Decimal(18, 2)
   hsnCode         String?
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // The same heads `invoice_items` carries. They are here for two reasons.
+  //
+  // First, correctness: `computeDocumentTotals` returns these fields for every
+  // document type, and every service passes its result straight into a nested
+  // `create`. Without the columns Prisma rejects the whole write, so the
+  // document type could not be saved at all.
+  //
+  // Second, a credit note is a GSTR-1 document in its own right (table 9B). A
+  // note without its heads split out cannot be reported, which means the
+  // return it belongs to cannot be filed from this data.
+  //
+  // `taxableValue` is the line after discount and before tax -- what the HSN
+  // summary reports. CGST + SGST + IGST equals `taxAmount` exactly; see
+  // packages/billing-engine/src/gst.ts for why the odd paisa goes to SGST.
+  taxableValue    Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate        Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount      Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate        Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount      Decimal @default(0) @db.Decimal(18, 2)
+  igstRate        Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount      Decimal @default(0) @db.Decimal(18, 2)
+  cessRate        Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount      Decimal @default(0) @db.Decimal(18, 2)
+  uqc             String?
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   product       Product?      @relation(fields: [productId], references: [id])
@@ -943,6 +1101,24 @@ model CreditNote {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   totalAmount    Decimal @default(0) @db.Decimal(18, 2)
 
+  // ─── Rounding and document-level GST ──────────────────────────────────────
+  // roundOff: the difference between the rupee-rounded grand total and the
+  // exact subTotal + taxAmount. `invoices` and `purchase_invoices` have
+  // carried it since the Week 1 fix; these types rounded their total without
+  // recording where the difference went, so `totalAmount` did not equal
+  // `subTotal + taxAmount` on a stored row. Under double entry that
+  // difference has to be a Round Off posting, so it has to be stored.
+  //
+  // The GST fields mirror `invoices`: whether a supply is inter-state is
+  // derived once, from the tenant's state code versus the place of supply, and
+  // never re-decided by a service or the UI.
+  roundOff      Decimal @default(0) @db.Decimal(18, 2)
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
+
   /**
    * GST print reference, snapshotted so it survives the bill being edited.
    */
@@ -993,6 +1169,31 @@ model CreditNoteItem {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // The same heads `invoice_items` carries. They are here for two reasons.
+  //
+  // First, correctness: `computeDocumentTotals` returns these fields for every
+  // document type, and every service passes its result straight into a nested
+  // `create`. Without the columns Prisma rejects the whole write, so the
+  // document type could not be saved at all.
+  //
+  // Second, a credit note is a GSTR-1 document in its own right (table 9B). A
+  // note without its heads split out cannot be reported, which means the
+  // return it belongs to cannot be filed from this data.
+  //
+  // `taxableValue` is the line after discount and before tax -- what the HSN
+  // summary reports. CGST + SGST + IGST equals `taxAmount` exactly; see
+  // packages/billing-engine/src/gst.ts for why the odd paisa goes to SGST.
+  taxableValue   Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  igstRate       Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  cessRate       Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount     Decimal @default(0) @db.Decimal(18, 2)
+  uqc            String?
 
   creditNote CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
   product    Product?   @relation(fields: [productId], references: [id])
@@ -1019,6 +1220,24 @@ model DebitNote {
   taxAmount      Decimal @default(0) @db.Decimal(18, 2)
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   totalAmount    Decimal @default(0) @db.Decimal(18, 2)
+
+  // ─── Rounding and document-level GST ──────────────────────────────────────
+  // roundOff: the difference between the rupee-rounded grand total and the
+  // exact subTotal + taxAmount. `invoices` and `purchase_invoices` have
+  // carried it since the Week 1 fix; these types rounded their total without
+  // recording where the difference went, so `totalAmount` did not equal
+  // `subTotal + taxAmount` on a stored row. Under double entry that
+  // difference has to be a Round Off posting, so it has to be stored.
+  //
+  // The GST fields mirror `invoices`: whether a supply is inter-state is
+  // derived once, from the tenant's state code versus the place of supply, and
+  // never re-decided by a service or the UI.
+  roundOff      Decimal @default(0) @db.Decimal(18, 2)
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
 
   originalInvoiceNumber String?
   originalInvoiceDate   DateTime?
@@ -1063,6 +1282,31 @@ model DebitNoteItem {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // The same heads `invoice_items` carries. They are here for two reasons.
+  //
+  // First, correctness: `computeDocumentTotals` returns these fields for every
+  // document type, and every service passes its result straight into a nested
+  // `create`. Without the columns Prisma rejects the whole write, so the
+  // document type could not be saved at all.
+  //
+  // Second, a credit note is a GSTR-1 document in its own right (table 9B). A
+  // note without its heads split out cannot be reported, which means the
+  // return it belongs to cannot be filed from this data.
+  //
+  // `taxableValue` is the line after discount and before tax -- what the HSN
+  // summary reports. CGST + SGST + IGST equals `taxAmount` exactly; see
+  // packages/billing-engine/src/gst.ts for why the odd paisa goes to SGST.
+  taxableValue   Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  igstRate       Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  cessRate       Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount     Decimal @default(0) @db.Decimal(18, 2)
+  uqc            String?
 
   debitNote DebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
   product   Product?  @relation(fields: [productId], references: [id])
@@ -1092,6 +1336,24 @@ model DeliveryChallan {
   taxAmount      Decimal @default(0) @db.Decimal(18, 2)
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   totalAmount    Decimal @default(0) @db.Decimal(18, 2)
+
+  // ─── Rounding and document-level GST ──────────────────────────────────────
+  // roundOff: the difference between the rupee-rounded grand total and the
+  // exact subTotal + taxAmount. `invoices` and `purchase_invoices` have
+  // carried it since the Week 1 fix; these types rounded their total without
+  // recording where the difference went, so `totalAmount` did not equal
+  // `subTotal + taxAmount` on a stored row. Under double entry that
+  // difference has to be a Round Off posting, so it has to be stored.
+  //
+  // The GST fields mirror `invoices`: whether a supply is inter-state is
+  // derived once, from the tenant's state code versus the place of supply, and
+  // never re-decided by a service or the UI.
+  roundOff      Decimal @default(0) @db.Decimal(18, 2)
+  placeOfSupply String?
+  supplyType    String  @default("B2C_SMALL")
+  reverseCharge Boolean @default(false)
+  isExport      Boolean @default(false)
+  isInterState  Boolean @default(false)
 
   // Dispatch details, mirroring the fields the invoice print already carries.
   vehicleNumber     String?
@@ -1143,6 +1405,31 @@ model DeliveryChallanItem {
   discountAmount Decimal @default(0) @db.Decimal(18, 2)
   total          Decimal @default(0) @db.Decimal(18, 2)
   hsnCode        String?
+  // ─── GST: line level ──────────────────────────────────────────────────────
+  // The same heads `invoice_items` carries. They are here for two reasons.
+  //
+  // First, correctness: `computeDocumentTotals` returns these fields for every
+  // document type, and every service passes its result straight into a nested
+  // `create`. Without the columns Prisma rejects the whole write, so the
+  // document type could not be saved at all.
+  //
+  // Second, a credit note is a GSTR-1 document in its own right (table 9B). A
+  // note without its heads split out cannot be reported, which means the
+  // return it belongs to cannot be filed from this data.
+  //
+  // `taxableValue` is the line after discount and before tax -- what the HSN
+  // summary reports. CGST + SGST + IGST equals `taxAmount` exactly; see
+  // packages/billing-engine/src/gst.ts for why the odd paisa goes to SGST.
+  taxableValue   Decimal @default(0) @db.Decimal(18, 2)
+  cgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  cgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  sgstRate       Decimal @default(0) @db.Decimal(9, 4)
+  sgstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  igstRate       Decimal @default(0) @db.Decimal(9, 4)
+  igstAmount     Decimal @default(0) @db.Decimal(18, 2)
+  cessRate       Decimal @default(0) @db.Decimal(9, 4)
+  cessAmount     Decimal @default(0) @db.Decimal(18, 2)
+  uqc            String?
 
   challan DeliveryChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)
   product Product?        @relation(fields: [productId], references: [id])
@@ -1392,4 +1679,316 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([userId, createdAt])
   @@map("audit_logs")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  THE LEDGER  (roadmap Phase 1, section 4)
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// These six models are the persistence behind `packages/billing-engine`. The
+// engine decides *what* a journal entry is -- purely, with no database, so the
+// whole rulebook is unit-tested without a connection -- and these tables are
+// where the answer is written down.
+//
+// They mirror the in-memory types in `billing-engine/src/ledger.ts` field for
+// field on purpose: `LedgerGroup`, `Ledger`, `Voucher`, `JournalEntry`,
+// `JournalLine`. The engine keeps taking and returning the plain objects, so
+// adding these tables did not change a line of the rulebook.
+//
+// Two decisions are baked in here and are expensive to reverse, so they are
+// written down rather than left to be inferred:
+//
+//   1. Parties are a *dimension*, not a ledger. There is one DEBTORS and one
+//      CREDITORS control ledger, and `JournalLine.partyId` says which
+//      customer or vendor a line belongs to. TallyPrime instead gives every
+//      party its own ledger under Sundry Debtors. The control-ledger shape
+//      keeps the chart of accounts independent of customer CRUD and keeps the
+//      Trial Balance from growing with the customer list; party statements and
+//      ageing come from grouping on `partyId`, which is indexed for it.
+//      Moving to ledger-per-party later is a data migration, not a rewrite.
+//
+//   2. A posted entry is immutable. Nothing edits or deletes a JournalLine.
+//      A document that changes is re-posted as a new revision, and the entry
+//      it supersedes is reversed by a mirror-image entry that stays in the
+//      books. This is what makes a closed period meaningful (roadmap F4) and
+//      it is enforced by `@@unique([tenantId, sourceType, sourceId, revision])`
+//      plus the `supersededById` link below, not by discipline.
+
+/**
+ * A node in the Chart of Accounts tree: groups nest, ledgers hang off a group.
+ * Seeded per tenant from `DEFAULT_LEDGER_GROUPS`. A tenant may rename a group
+ * or add their own; `isReserved` marks the handful the posting engine itself
+ * depends on, which must not be deleted.
+ */
+model LedgerGroup {
+  id         String  @id @default(uuid())
+  tenantId   String
+  /**
+   * Stable identifier the posting map points at, e.g. SUNDRY_DEBTORS. Unique
+   * per tenant. Renaming `name` is free; `code` is not meant to change.
+   */
+  code       String
+  name       String
+  /**
+   * ASSET | LIABILITY | INCOME | EXPENSE | EQUITY.
+   * An explicit column rather than something inferred by walking to the root
+   * of the tree: a tenant adding their own sub-group would otherwise be able
+   * to make the statements silently mis-file a balance. `nature` is what the
+   * Trial Balance, P&L and Balance Sheet key off, and it is asserted to match
+   * the parent's.
+   */
+  nature     String
+  parentId   String?
+  /**
+   * True for groups the engine depends on. Rename yes, delete no.
+   */
+  isReserved Boolean @default(false)
+  /**
+   * Presentation order within the parent, so statements read the same each run.
+   */
+  sortOrder  Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant   Tenant        @relation(fields: [tenantId], references: [id])
+  parent   LedgerGroup?  @relation("LedgerGroupTree", fields: [parentId], references: [id])
+  children LedgerGroup[] @relation("LedgerGroupTree")
+  ledgers  Ledger[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, parentId])
+  @@map("ledger_groups")
+}
+
+/**
+ * A posting account.
+ * `code` is what `PostingMapEntry` resolves a slot to, and what a
+ * `JournalLine` names. `nature` is cached from the group for the statements'
+ * benefit and kept in step by the seeder, which asserts the two agree.
+ */
+model Ledger {
+  id       String @id @default(uuid())
+  tenantId String
+  code     String
+  name     String
+  groupId  String
+  nature   String
+
+  /**
+   * True for DEBTORS and CREDITORS: every line on them carries a party. The
+   * accounting service refuses to post a party-ledger line without a
+   * `partyId`, which is what keeps ageing from quietly losing a balance into
+   * an unattributed bucket.
+   */
+  isPartyLedger Boolean @default(false)
+  isReserved    Boolean @default(false)
+  sortOrder     Int     @default(0)
+
+  /**
+   * Opening balance, on the ledger's natural side.
+   * Stored here as the tenant entered it, and also posted as an
+   * OPENING_BALANCE voucher so that there is exactly one summing path for the
+   * statements. The column is the input; the voucher is the record.
+   */
+  openingBalance Decimal @default(0) @db.Decimal(18, 2)
+
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id])
+  group  LedgerGroup   @relation(fields: [groupId], references: [id])
+  lines  JournalLine[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, groupId])
+  @@map("ledgers")
+}
+
+/**
+ * The accounting document a journal entry belongs to: Tally's voucher
+ * taxonomy, which is what an Indian user expects a Day Book to list.
+ * Separate from `JournalEntry` because a voucher outlives any one entry --
+ * a re-posted document keeps its voucher and gains a second entry, and the
+ * reversal of the first stays visible underneath it.
+ */
+model Voucher {
+  id        String   @id @default(uuid())
+  tenantId  String
+  /**
+   * SALES | PURCHASE | RECEIPT | PAYMENT | CREDIT_NOTE | DEBIT_NOTE | JOURNAL | CONTRA | OPENING_BALANCE
+   */
+  type      String
+  /**
+   * Human-facing number. For a voucher raised from a document this is the
+   * document's own number (INV-00042), so the Day Book and the bill agree.
+   * For a manual voucher it comes from `number_series`.
+   */
+  number    String
+  date      DateTime
+  narration String?
+
+  /**
+   * True for a voucher a user typed rather than one a document produced.
+   * Manual vouchers are the only ones a user may edit, and only while their
+   * period is open.
+   */
+  isManual Boolean @default(false)
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant  Tenant         @relation(fields: [tenantId], references: [id])
+  entries JournalEntry[]
+
+  @@unique([tenantId, type, number])
+  @@index([tenantId, date])
+  @@map("vouchers")
+}
+
+/**
+ * A balanced set of journal lines.
+ * `totalDebit` and `totalCredit` are stored rather than derived. They are
+ * redundant by construction -- the engine will not return an entry whose sides
+ * differ -- and that is the point: a stored pair lets a reconciliation query
+ * find a corrupt entry without re-summing every line in the database, and it
+ * makes "did this entry balance when it was written" answerable later.
+ */
+model JournalEntry {
+  id        String @id @default(uuid())
+  tenantId  String
+  voucherId String
+
+  /**
+   * The document this came from. `sourceType` is the engine's `DocumentType`,
+   * plus MANUAL for a typed voucher and OPENING_BALANCE for the seed.
+   */
+  sourceType String
+  sourceId   String
+
+  /**
+   * Idempotency, as section 4 requires: re-posting the same document at the
+   * same revision is refused by the unique index below rather than being
+   * caught in code. A document that changes posts revision 2, and revision 1
+   * is reversed, so nothing is ever double-counted and nothing is overwritten.
+   */
+  revision Int @default(1)
+
+  /**
+   * The entry's own date, copied from the voucher so a ledger query needs one table.
+   */
+  date DateTime
+
+  totalDebit  Decimal @db.Decimal(18, 2)
+  totalCredit Decimal @db.Decimal(18, 2)
+
+  /**
+   * Set on an entry that has been reversed, pointing at the reversal. An entry
+   * is never deleted and never edited; this field and `isReversal` are how the
+   * Day Book can show a correction as a correction.
+   */
+  supersededById String?   @unique
+  supersededAt   DateTime?
+  isReversal     Boolean   @default(false)
+
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id])
+  voucher      Voucher       @relation(fields: [voucherId], references: [id])
+  supersededBy JournalEntry? @relation("EntryReversal", fields: [supersededById], references: [id])
+  reverses     JournalEntry? @relation("EntryReversal")
+  lines        JournalLine[]
+
+  @@unique([tenantId, sourceType, sourceId, revision])
+  @@index([tenantId, date])
+  @@index([tenantId, sourceType, sourceId])
+  @@map("journal_entries")
+}
+
+/**
+ * One line of a journal entry: a debit or a credit on one ledger.
+ * Both columns are present and exactly one is non-zero. A single signed
+ * `amount` would be shorter, but it makes an unbalanced entry representable in
+ * a way a Trial Balance cannot show, and it is not what a CA reads.
+ * Append-only. There is no update path to this table anywhere in the API.
+ */
+model JournalLine {
+  id         String @id @default(uuid())
+  tenantId   String
+  entryId    String
+  ledgerId   String
+  /**
+   * Denormalised from the ledger, so a statement query needs no join.
+   */
+  ledgerCode String
+
+  debit  Decimal @default(0) @db.Decimal(18, 2)
+  credit Decimal @default(0) @db.Decimal(18, 2)
+
+  /**
+   * The customer or vendor this line is against -- the dimension that replaces
+   * a ledger per party. Party statements and debtor/creditor ageing are a
+   * GROUP BY on this, which is why it is indexed with the ledger.
+   */
+  partyId    String?
+  /**
+   * Phase 3 dimension. Carried now so the table does not change later.
+   */
+  costCentre String?
+  narration  String?
+
+  /**
+   * Line order within the entry, so a voucher prints as it was entered.
+   */
+  sortOrder Int @default(0)
+
+  /**
+   * Copied from the entry: a ledger query filters on date without a join.
+   */
+  date DateTime
+
+  createdAt DateTime @default(now())
+
+  tenant Tenant       @relation(fields: [tenantId], references: [id])
+  entry  JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  ledger Ledger       @relation(fields: [ledgerId], references: [id])
+
+  @@index([tenantId, ledgerId, date])
+  @@index([tenantId, partyId])
+  @@index([entryId])
+  @@map("journal_lines")
+}
+
+/**
+ * One slot -> ledger override for a tenant.
+ * The posting rulebook is written against semantic slots ('sales', 'debtors',
+ * 'outputCgst'...), never against ledger codes, so a tenant with their own
+ * chart changes rows in this table rather than anything in the engine. A
+ * missing row means the slot resolves to `DEFAULT_POSTING_MAP`, so a tenant
+ * on the default chart needs no rows at all.
+ */
+model PostingMapEntry {
+  id         String @id @default(uuid())
+  tenantId   String
+  /**
+   * A `PostingSlot` from billing-engine/src/posting.ts.
+   */
+  slot       String
+  /**
+   * The `Ledger.code` this slot posts to for this tenant.
+   */
+  ledgerCode String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, slot])
+  @@map("posting_map_entries")
 }

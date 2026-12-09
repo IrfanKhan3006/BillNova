@@ -101,7 +101,19 @@ export type VoucherType =
   | 'CREDIT_NOTE'
   | 'DEBIT_NOTE'
   | 'JOURNAL'
-  | 'CONTRA';
+  | 'CONTRA'
+  | 'OPENING_BALANCE';
+
+/**
+ * Everything an entry can be sourced from: a billing document, a voucher the
+ * user typed, or the one-off opening-balance posting.
+ *
+ * Separate from `DocumentType` because only a `DocumentType` has a posting
+ * rule. The other two carry their lines with them -- a user chose them -- so
+ * there is nothing for the rulebook to decide and `postDocument` does not
+ * accept them.
+ */
+export type EntrySourceType = DocumentType | 'MANUAL' | 'OPENING_BALANCE';
 
 /**
  * A voucher: the accounting document a journal entry belongs to. Separate
@@ -142,7 +154,7 @@ export interface JournalLine {
  */
 export interface JournalEntry {
   voucher: Voucher;
-  sourceType: DocumentType;
+  sourceType: EntrySourceType;
   sourceId: string;
   /** Incremented when a document is re-posted. See idempotency, section 4. */
   revision: number;

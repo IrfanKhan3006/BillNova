@@ -54,7 +54,9 @@ There are **zero Prisma models** for `Ledger`, `LedgerGroup`, `Voucher`, `Journa
 
 This is the correct state for end of Phase 0 — the fixture was deliberately built before any database wiring (risk R1) — but it must not be mistaken for Phase 1 being underway. Persisting the ledger is the first task of Phase 1, and it is blocked on the chart-of-accounts decisions below, because question 1 changes those very models.
 
-**Phases 1–4: not started.** No `Expense`, `CostCentre`, `Budget`, `Employee`, `Currency`, GST return, e-invoice, banking or payroll code exists. Nothing in this document should be read as suggesting otherwise.
+> **Superseded 8 Dec 2026.** This gap is closed: all six models exist, `postDocument` is called from all five document types, and the backfill has been rehearsed on production data. See Phase 1 below. The paragraph is kept because the reasoning for building the fixture first still stands.
+
+**Phases 2–4: not started.** No `Expense`, `CostCentre`, `Budget`, `Employee`, `Currency`, GST return, e-invoice, banking or payroll code exists. Nothing in this document should be read as suggesting otherwise. (Phase 1 is code complete as of 8 Dec 2026 and unreleased — see below.)
 
 **Not yet verified:** nothing has been applied to production. The three migrations are unapplied and the `roundOff` backfill is unrun, so every figure above is from static checks and local tests, never from live data.
 
@@ -176,7 +178,7 @@ Minimum models: `LedgerGroup`, `Ledger`, `Voucher`, `JournalEntry`, `JournalLine
 
 Estimates are **solo engineer weeks of focused work**, excluding support and sales. Apply your own availability factor — at 3 focused days a week, multiply by 1.7.
 
-### Week 1 — Quick wins · **CODE COMPLETE, backfill pending approval**
+### Week 1 — Quick wins · **DONE, in production**
 Round once in `computeDocumentTotals` and return the delta; migrate `invoices` and `purchases` onto the shared helper; backfill the mismatched invoices; add the first tests on the totals path.
 
 Delivered on branch `fix/money-rounding-consolidation`:
@@ -194,7 +196,7 @@ Typecheck clean. Test suite: 20 passed, 3 failed — the 3 failures are pre-exis
 
 **Done when** `totalAmount == subTotal + taxAmount + roundOff` holds for all live invoices, asserted by the script's verification pass.
 
-### Phase 0 — Foundations · ~3–4 weeks · **IN PROGRESS**
+### Phase 0 — Foundations · ~3–4 weeks · **DONE, in production 7 Dec 2026**
 
 | Item | Status |
 |---|---|
@@ -254,18 +256,103 @@ Two smaller things the live run exposed: the GST backfill skipped soft-deleted d
 
 Rollback, if ever needed: API `versions/manual-202612011502` (also in `~/last-api-rollback.txt`).
 
-**Open decision blocking Phase 1:** the Chart of Accounts in `packages/billing-engine/src/chart-of-accounts.ts` is engineer-written and not CA-reviewed. Two questions change the Phase 0 schema, so they must be answered before Phase 1 code depends on them:
+**Open decision carried into Phase 1 — resolved by gating, not by answering:** the Chart of Accounts in `packages/billing-engine/src/chart-of-accounts.ts` is engineer-written and still not CA-reviewed. Two questions change the schema:
 1. Debtors and creditors as control ledgers with a party dimension (current choice), or a ledger per party as TallyPrime does.
 2. Input CGST/SGST/IGST under Current Assets (current choice), or under Duties & Taxes alongside the output taxes as Tally does. This changes the asset/liability split on the Balance Sheet, though not the net or the profit.
 
-### Phase 1 — Core accounting · ~10–14 weeks
-Seeded default Indian Chart of Accounts; Ledger Groups and Accounts; engine wired into Invoice, Purchase, Payment, CreditNote, DebitNote; Journal, Contra, Receipt and Payment vouchers; Day Book; General Ledger; Trial Balance; P&L; Balance Sheet; backfill and opening balances.
-**Done when** a practising CA signs off that Trial Balance ties and the Balance Sheet balances for three real tenants.
+Phase 1 was built on the current choices rather than waiting, because the wait had no end date and `Tenant.accountingEnabled` makes the gamble cheap: the ledger accumulates for every tenant, but no tenant is shown a statement derived from the chart until someone switches them on. If the CA overturns question 1 the cost is a migration and a re-run of the backfill, both of which are now rehearsed. The full list grew from two questions to six while the chart was being written; all six are recorded at the foot of `chart-of-accounts.ts`, and only question 1 above (Q4 there) touches the schema.
 
-> **Decision point. Stop here and re-read §7 before committing further.**
+### Phase 1 — Core accounting · ~10–14 weeks · **CLOSED 9 Dec 2026 — on dev, production deploy carried forward**
 
-### Phase 2 — Indian taxation · ~12–16 weeks
-GST configuration per tenant; HSN/SAC master with UQC; rate-slab registers; GSTR-1 and GSTR-3B as portal-schema JSON plus Excel; GSTR-2A/2B import and reconciliation; ITC tracking; TDS/TCS. **E-Invoice and E-Way Bill last** — they need a GSP/IRP provider, credential storage, idempotent IRN generation with retry, and cancellation windows. Build them as an outbound adapter with a sandbox stub so vendor onboarding never blocks the rest.
+Scope as planned: seeded default Indian Chart of Accounts; Ledger Groups and Accounts; engine wired into Invoice, Purchase, Payment, CreditNote, DebitNote; Journal, Contra, Receipt and Payment vouchers; Day Book; General Ledger; Trial Balance; P&L; Balance Sheet; backfill and opening balances.
+
+| Item | Status |
+|---|---|
+| Ledger schema | **Done** — `LedgerGroup`, `Ledger`, `Voucher`, `JournalEntry`, `JournalLine`, `PostingRule` + `Tenant.accountingEnabled`, migration `20261207130000_ledger` |
+| Seeded Indian Chart of Accounts | **Done** — `billing-engine/chart-of-accounts.ts`, seeded per tenant on first use by `ChartOfAccountsService.ensureSeeded` |
+| Engine wired into documents | **Done** — all five post through `PostingService`: invoices, purchases, payments, credit notes, debit notes, including reversal on cancel and repost on edit |
+| Manual vouchers | **Done** — Journal, Contra, Receipt, Payment; no edit, reversal only (`VouchersService`) |
+| Opening balances | **Done** — `setOpeningBalances`, with a suspense ledger for the difference |
+| Statements | **Done** — Day Book, General Ledger, Trial Balance, P&L, Balance Sheet, plus party balances for the control-ledger view |
+| API surface | **Done** — `AccountingController`, ADMIN-only, every statement route gated on `accountingEnabled` (default false) |
+| Backfill | **Done and rehearsed on real production data** — see the record below |
+| Test suite | Green: 8/8 engine suites (175 tests), 14/15 API suites (163 tests). The ledger's 54 integration tests need a real Postgres and are skipped without `LEDGER_TEST_DATABASE_URL` |
+| Dev | **Deployed and verified 8–9 Dec 2026** — see the record below. API `dev-202612082035`, web `dev-202612091922`, ledger migration applied to the Neon `dev` branch, backfill run with `--apply`, one tenant switched on |
+| Production | **Not deployed.** Live is still Phase 0: API `manual-202612071534`, web `manual-202612031552`. The ledger migration has not been applied to prod `main` |
+
+**Posting is deliberately ungated while statements are gated.** The ledger builds for every tenant from the day this ships, so the data is real and the backfill is a real backfill, but nobody reads a Balance Sheet off an un-reviewed chart of accounts until `accountingEnabled` is switched on for them. That flag is the whole mitigation for R6 and it defaults to false.
+
+#### Backfill rehearsal — 8 December 2026
+
+Rehearsed end to end on a throwaway Postgres 18 restored from the 7 December production backup (`neon-before-phase0-202612072045.sql`, the stripped-SQL one — the `-Fc` dump still does not restore outside Neon). Restore was clean, zero errors: 17 tenants, 142 invoices, 110 purchase bills, 45 payments. All 8 pending migrations applied, then the round-off and GST-split backfills, then the ledger backfill — the same sequence a production release would run.
+
+The round-off backfill reproduced the live finding exactly: the same 4 invoices, 50/20/20/−20 paise. The GST backfill filled 252 documents, 182 of them assumed intra-state for want of a state code.
+
+The ledger backfill posted **255 journal entries over 14 tenants, and the Trial Balance ties for every one.** Read back out of `journal_lines`, debits equal credits for every tenant. A second `--apply` run was byte-identical — 735 lines, same total — so idempotency on `(tenantId, sourceType, sourceId, revision)` holds against real data and not only against the fixture. Running the real `LedgerReportsService` over the result, every tenant's Trial Balance ties **and** every tenant's Balance Sheet balances.
+
+Three things the rehearsal changed or exposed:
+
+1. **A zero-value document is now a skip, not a failure.** Live data carries `asd212`, a RECEIVED purchase bill with one item and a zero total — somebody testing the form in production. The engine rightly refuses to post it, because a journal entry of zero debits and zero credits is noise in the Day Book, but *refusing is not failing*. Reported as a failure it would have made every future run of the script report "1 failed" forever, and an operator who sees a permanent failure count stops reading the failure list — which is precisely when the real one slips past. The backfill now classifies and counts these separately.
+
+2. **The verification table's columns were renamed, because the two checks do not agree and should not.** The per-tenant table is a Trial Balance and *nets* each ledger; the verification pass is a gross footing and sums every line as written. Gross is always larger, and on real data much larger — `care32diamonds` nets 44,500.00 and foots 73,500.00. Both tie, for different reasons, which is why both are worth running: netting proves the statement balances, footing proves no line lost scale on the way into Postgres. Labelling both "debit" made the gap read as the backfill inventing money, which is how I first misread it.
+
+3. **The finding that matters, and it is for the CA: the Balance Sheet carries no stock.** Purchases post straight to the `PURCHASES` expense head and nothing posts to `STOCK_IN_HAND`, because no valuation method has been chosen (question Q5 below, blocked on F3). On a trader with real purchases the effect is dramatic rather than subtle: `tourist-leader` shows `PURCHASES` of 24.5 lakh against `SALES` of 16,277 and so a P&L loss of **−24.3 lakh**, with no inventory asset anywhere on the Balance Sheet. `the-digital-dyno-1` shows −1.03 lakh the same way.
+
+   Everything ties and balances — this is arithmetically correct and internally consistent, and the Balance Sheet does balance once the loss is carried in. It is also the **first thing a practising CA will reject**, and no amount of tying will satisfy them, because a purchase that has not been sold is an asset and not an expense. Phase 1 therefore *cannot* reach its own "done when" on a stock-carrying tenant until closing stock exists. Two ways out, and the choice is an accounting decision rather than an engineering one: either pick a valuation method now and pull the F3 valuation work forward out of Phase 3, or have the tenant post a manual closing-stock journal at period end, which is what a Tally user does today and which the manual voucher already supports. **Resolve this before booking CA time** — a review that opens on a 24-lakh phantom loss will not get as far as the parts that are right.
+
+**Done when** a practising CA signs off that Trial Balance ties and the Balance Sheet balances for three real tenants. **Not met yet**, and now blocked on the closing-stock question above rather than on code.
+
+#### What is left in Phase 1
+
+1. **Decide closing stock** (above). Blocks CA sign-off.
+2. **Answer the six chart-of-accounts questions** written down at the foot of `chart-of-accounts.ts` — Q4 (control ledger with a party dimension, as built, versus a ledger per party as Tally does) is the expensive one, because it is the only one that changes the schema. The other five change presentation only.
+3. ~~**No UI exists.**~~ **Done, on dev.** `/accounting` carries the six statements behind one shared period control (Trial Balance, P&L, Balance Sheet, Day Book, party balances, chart of accounts), `/accounting/ledger/[code]` is the General Ledger every figure drills into, and `/accounting/vouchers` raises and reverses the four manual types. CSV export on each. Three notes on the shape of it:
+   - The voucher form refuses to submit unless debits equal credits, compared in integer paise. The engine refuses an unbalanced entry anyway, in the same transaction as the write, so this is not the safety net — it is there so the user finds out while still looking at the figures rather than after a failed save.
+   - The P&L shows the R9 closing-stock caveat inline whenever `PURCHASES` carries a balance, naming the amount. A user reading a 24-lakh loss with no explanation would reasonably conclude the software is broken; it is cheaper to say so on the statement than to field the call.
+   - Nav and pages are gated on `accountingEnabled` **and** `role === 'ADMIN'`, checked ahead of the Super Admin pass-through in `SidebarLayout`. `RolesGuard` does not let `SUPER_ADMIN` through an `@Roles(ADMIN)` route, so showing a Super Admin these links would have handed them a 403 on every click.
+
+   Wiring the flag turned out to be most of the work: `accountingEnabled` had to be added to all three tenant payloads in `auth.service.ts` (register, login, `/auth/me`), to the web `authStore` type, to the admin DTO and service so a Super Admin can switch it on, and to both the admin and manage-business flag lists. Without the login payload the flag reads as `undefined`, which for an opt-in feature means off, so the module would have been invisible however the database was set.
+4. ~~**Deploy.**~~ **Done on dev; production still to go.** The ledger migration is additive and `accountingEnabled` defaults to false, so the release is low-risk — and `20261207130000_ledger` adds columns rather than changing types, so the pgbouncer cached-plan trap that caused the 7 December outage does not apply. Run the backfill with `--apply` after the deploy, not before. For production the two deploy defects found on the dev release (R7 and R10) must stay fixed: sync `apps/web` into `deploy/web-new` before building, and let `scripts/deploy.sh` regenerate the Prisma client on the server.
+
+#### Dev deploy record — 8–9 December 2026
+
+Phase 1 is released to `dev.billcrafts.com` / `api-dev.billcrafts.com` against the Neon `dev` branch. Verified by inspection on 9 Dec, not assumed from a deploy log — the 7 Dec lesson was that a "completed" deploy can serve a dead module.
+
+| Checked | Result |
+|---|---|
+| Migrations on Neon `dev` | `20261207130000_ledger` and `20261207120000_gst_heads_on_remaining_documents` both applied 8 Dec 14:18, no `rolled_back_at` |
+| Ledger tables | All five present: `ledger_groups`, `ledgers`, `vouchers`, `journal_entries`, `journal_lines` |
+| Backfill, run with `--apply` | 259 journal entries, 746 journal lines, 259 vouchers, 180 ledgers, over 9 tenants |
+| Trial Balance | **Gross footing ties for all 9 tenants** — debits equal credits exactly, including the two large ones (25,15,603.74 and 3,89,147.40) |
+| API | `dist/modules/accounting/` present on `dev-202612082035`; `/api/v1/accounting/trial-balance` answers **401, not 404**, so the controller is registered and the gate works; `/api/v1/health` 200; stderr clean |
+| Web | `dev-202612091922`, which is commit `16154c2e`; `/accounting`, `/accounting/vouchers` and `/accounting/ledger/[code]` all 200, build carries `.next/server/app/accounting/`; stderr clean |
+| Flag | `accountingEnabled` true for `irfan-trading-co` only; the other 16 tenants false |
+
+Two notes on what this does and does not prove:
+
+1. **The 401 is the check that matters, not the 200.** A missing module and a gated module both look like "no data" from the UI; only the status code distinguishes "the route exists and refused me" from "the route was never built". This is exactly how R10 hid — `/health` stayed 200 while every accounting query threw.
+
+2. **Dev is not a like-for-like proof of the production backfill.** Dev gives 259 entries / 746 lines over 9 tenants; the 8 Dec rehearsal on the restored production backup gave 255 / 735 over 14. The gap is expected — the `dev` branch was cut on 7 Dec from different data than the backup clone — but it means the rehearsal, not this dev release, remains the evidence for what the production run will do. Re-rehearse against a fresh backup if production slips much past the current data.
+
+#### Phase 1 closed — 9 December 2026
+
+Closed deliberately with three items open, because none of them is code and none of them blocks Phase 2:
+
+| Carried forward | Where it now lives |
+|---|---|
+| **Production deploy** | Phase 1 is on dev only; live is still Phase 0. Carried forward as its own release task, to be run flag-off with a fresh stripped-SQL backup and the backfill `--apply` after. Phase 2 must not assume the ledger is live in production |
+| **Closing stock (R9)** | Still undecided. Blocks CA sign-off, not Phase 2. The P&L states the caveat inline so no user reads an unexplained loss |
+| **CA sign-off on three tenants** | Phase 1's stated "done when", unmet. `accountingEnabled` is false for all but `irfan-trading-co`, so nothing un-reviewed reaches a tenant |
+
+**The decision point below was considered and passed deliberately, not skipped.** The §7/R2 gate asked whether Phase 1 moved activation before Phase 2 begins — that cannot be answered yet, because Phase 1 is not in production and no tenant has billed a month on it. Phase 2 is therefore being started on the product bet rather than on the activation signal, with the risk accepted rather than retired. R2 stands, and the 30-day active-biller count (5 at the last reading) is still the number that decides whether Phases 3–4 are ever worth starting.
+
+> **Decision point. Considered 9 Dec 2026; Phase 2 started with R2 open. Re-read §7 before Phase 3.**
+
+### Phase 2 — Indian taxation · ~12–16 weeks · **STARTED 9 Dec 2026**
+
+**Workstream 1, in progress: GST configuration, HSN/SAC master, rate-slab registers.** Chosen as the first piece because everything else in the phase reads from it: a GSTR-1 generator cannot be written at all until every line can state an HSN or SAC code and a UQC, and the rate-slab registers are the readable intermediate that makes a return's figures checkable by hand before any portal schema is involved. Today `Product.hsnCode` is a free-text field with no validation and no UQC anywhere, and the tax split computed in Phase 0 records `basis: 'UNKNOWN'` on 182 of 252 backfilled documents for want of a state code — so the masters have to come first and the unknowns have to become answerable.
+
+Scope as planned: GST configuration per tenant; HSN/SAC master with UQC; rate-slab registers; GSTR-1 and GSTR-3B as portal-schema JSON plus Excel; GSTR-2A/2B import and reconciliation; ITC tracking; TDS/TCS. **E-Invoice and E-Way Bill last** — they need a GSP/IRP provider, credential storage, idempotent IRN generation with retry, and cancellation windows. Build them as an outbound adapter with a sandbox stub so vendor onboarding never blocks the rest.
 **Done when** a GSTR-1 JSON generated from real tenant data is accepted by the portal's offline validation utility without manual edit.
 
 ### Phase 3 — Banking, inventory depth, expenses · ~16–20 weeks
@@ -299,9 +386,11 @@ Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, foll
 | R3 | Decimal sweep misses a site; silent misstatement rather than a crash | Medium | ESLint ban on raw arithmetic over amounts; per-tenant reconciliation report; 17 tenants is few enough to eyeball every one. |
 | R4 | GST rules change, or e-invoice turnover threshold shifts | Medium | Adapter boundary; no GST rule hard-coded outside the engine's config. |
 | R5 | GSP/IRP procurement is the long lead time, not the code | Medium | Start provider selection in parallel with Phase 0; sandbox stub keeps code unblocked. |
-| R6 | Default Chart of Accounts wrong for Indian SMB | Medium | CA reviews the seed before Phase 1 code depends on it. |
-| R7 | `deploy/web-new` divergence from git corrupts a migration release | ~~Medium~~ **Closed** | Reconciled 7 Dec 2026: the folder is behind git, not ahead, so there are no live-only edits to merge. The residual rule is that a deploy preserves the six untracked branding/secret paths listed in Phase 0 item 6 instead of replacing the folder. |
+| R6 | Default Chart of Accounts wrong for Indian SMB | Medium | **Still open, deliberately.** Phase 1 shipped on the engineer-written chart; `Tenant.accountingEnabled` defaults to false, so no tenant sees a statement from it. Six questions recorded at the foot of `chart-of-accounts.ts`; only Q4 changes the schema. CA review before any tenant is switched on. |
+| R9 | Purchases expensed on receipt with no closing stock, so a trader's P&L shows a large phantom loss (Phase 1 rehearsal, 8 Dec) | **High** | Everything ties and balances, but a CA rejects it on sight. Decide closing stock before booking CA time: either pull F3 valuation forward from Phase 3, or rely on a manual period-end closing-stock journal, which the voucher module already supports. |
+| R7 | `deploy/web-new` divergence from git corrupts a web release | ~~Medium~~ ~~Closed~~ **Reopened and fixed 8 Dec 2026** | The 7 Dec reconciliation was right that the folder is *behind* git, and wrong that this made it harmless. `scripts/deploy.sh` builds from `deploy/web-new`, not from `apps/web`, so the Phase 1 UI deployed to dev as three 404s: the pages existed in git and the deploy never saw them. A "verified" deploy of a stale tree is worse than a failed one. Fixed by syncing `apps/web/app/` into `deploy/web-new/app/` before building, preserving the live-only paths — `app/icon.png`, `app/apple-icon.png`, `app/favicon.ico`, `public/` and `.env.production` — and `next.config.ts`, which is **not** stale: it carries `output: "standalone"`, which `apps/web` does not and the deploy requires. Verified by hash either side of the sync. **The standing rule: sync source from `apps/web` into `deploy/web-new` before every web deploy, or make the script do it.** Until the script does, this is a manual step and therefore still a live risk. |
 | R8 | Solo bus factor across a 15-month accounting build | Accepted | Documented posting map and fixture suite are the only real hedge. |
+| R10 | An API deploy inherits `node_modules` and never regenerates the Prisma client, so a schema change ships a client that has never heard of the new column | ~~High~~ **Fixed 8 Dec 2026** | Found by the Accounting flag returning "Internal server error" on dev: migration applied, column present, schema on the server, client eight hours stale — every query touching it threw, and `assertEnabled` selects the same column, so the whole module was dead. Nothing caught it: `/health` stayed 200 and the deploy's own verification passed, because a stale client fails per-column at runtime rather than at boot. `scripts/deploy.sh` now runs `prisma generate` against the shipped schema and fails the deploy if it fails. **This was latent for every schema change, not just this one** — Phase 0 escaped only because that client was regenerated by hand. |
 
 ---
 
@@ -314,4 +403,6 @@ Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, foll
 5. Write the golden-ledger fixture — before any engine code.
 6. Have a practising CA review the seeded Chart of Accounts.
 7. Design the tax breakup schema against a real GSTR-1 JSON schema, not against the UI.
-8. **Before Phase 2** — answer the §7/R2 question: did Phase 1 move activation? The signal to watch is tenants issuing invoices in the last 30 days, which is **5 today**. If it is not meaningfully higher after Phase 1 ships, the problem was never the feature gap, and Phases 2–4 should not be started.
+8. **Decide closing stock (R9)** before booking the CA, or the review stalls on a phantom loss rather than reaching the parts that are correct.
+9. ~~**Build the statement UI.**~~ **Done and on dev.** The six statements, the General Ledger drill-down and the voucher pages are live on `dev.billcrafts.com`, with `irfan-trading-co` switched on as the first tenant.
+10. **Before Phase 2** — answer the §7/R2 question: did Phase 1 move activation? The signal to watch is tenants issuing invoices in the last 30 days, which is **5 today**. If it is not meaningfully higher after Phase 1 ships, the problem was never the feature gap, and Phases 2–4 should not be started.

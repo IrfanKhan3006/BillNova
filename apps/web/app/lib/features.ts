@@ -19,7 +19,8 @@ export type FeatureKey =
   | 'purchaseOrdersEnabled'
   | 'creditNotesEnabled'
   | 'debitNotesEnabled'
-  | 'challansEnabled';
+  | 'challansEnabled'
+  | 'accountingEnabled';
 
 const OPT_IN_FEATURES: FeatureKey[] = [
   'quotationsEnabled',
@@ -28,6 +29,11 @@ const OPT_IN_FEATURES: FeatureKey[] = [
   'creditNotesEnabled',
   'debitNotesEnabled',
   'challansEnabled',
+  // Accounting is opt-in and stays off until a CA has reviewed the chart of
+  // accounts (roadmap R6). The ledger is built for every tenant regardless --
+  // only the statements are gated -- so switching this on is a presentation
+  // decision, not a data migration.
+  'accountingEnabled',
 ];
 
 export function isFeatureEnabled(

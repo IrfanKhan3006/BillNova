@@ -270,6 +270,7 @@ export class AdminService {
         creditNotesEnabled: dto.creditNotesEnabled,
         debitNotesEnabled: dto.debitNotesEnabled,
         challansEnabled: dto.challansEnabled,
+        accountingEnabled: dto.accountingEnabled,
         businessType: dto.businessType,
         trackInventory: dto.trackInventory,
         theme: dto.theme,

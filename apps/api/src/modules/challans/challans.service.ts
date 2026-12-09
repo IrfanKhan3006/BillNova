@@ -11,6 +11,7 @@ import {
   computeDocumentTotals,
   ensureShareToken,
   loadProductMap,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 import { StockService } from '../stock/stock.service';
 
@@ -414,11 +415,13 @@ export class ChallansService {
         }
 
         const products = await this.loadProducts(tx, tenantId, data.items);
+        // Reused, not re-derived -- see the note in the create path.
         const totals = computeDocumentTotals(
           data.items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'salesPrice',
+          existing.isInterState,
         );
 
         await tx.deliveryChallanItem.deleteMany({ where: { challanId: id } });
@@ -426,7 +429,8 @@ export class ChallansService {
         scalarUpdate.subTotal = totals.subTotal;
         scalarUpdate.taxAmount = totals.taxAmount;
         scalarUpdate.discountAmount = totals.discountAmount;
-        scalarUpdate.totalAmount = Math.round(totals.totalAmount);
+        scalarUpdate.roundOff = totals.roundOff;
+        scalarUpdate.totalAmount = totals.totalAmount;
         scalarUpdate.items = { create: totals.items };
       }
 
@@ -559,13 +563,36 @@ export class ChallansService {
       seriesType: 'CHALLAN',
     });
 
+    // A challan is not itself a GST supply document, but it converts into the
+    // invoice that is, and the challan is what the customer signs for. If the
+    // two split the tax differently the figure on the paper the driver carried
+    // does not match the bill, which is the same class of mismatch section 2.1
+    // found between a sales order and its invoice.
+    const customer = await tx.customer.findFirst({
+      where: { id: data.customerId, tenantId, deletedAt: null },
+      select: { id: true, gstin: true, stateCode: true },
+    });
+    if (!customer) {
+      throw new NotFoundException('Customer not found.');
+    }
+
+    const gst = resolveDocumentGst({
+      tenant,
+      party: customer,
+      placeOfSupply: data.placeOfSupply ?? data.shipToState ?? null,
+      isExport: Boolean(data.isExport),
+    });
+
     const products = await this.loadProducts(tx, tenantId, data.items);
     const totals = computeDocumentTotals(
       data.items,
       (item) => products.get(String(item.productId || '')) || null,
       data.discountAmount,
       'salesPrice',
+      gst.isInterState,
     );
+
+    const documentGst = gst.withTotal(totals.totalAmount);
 
     // A challan created straight as dispatched moves stock there and then,
     // which is the common case: the paperwork is written as the vehicle leaves.
@@ -586,9 +613,18 @@ export class ChallansService {
         subTotal: totals.subTotal,
         taxAmount: totals.taxAmount,
         discountAmount: totals.discountAmount,
-        // Rounded to the nearest rupee, as a bill's grand total is, so the
-        // challan shows the same figure as the invoice raised from it.
-        totalAmount: Math.round(totals.totalAmount),
+        // `computeDocumentTotals` already rounds to the rupee and hands back
+        // the difference as `roundOff`; the extra `Math.round` here rounded an
+        // already-rounded figure and discarded the record of it.
+        roundOff: totals.roundOff,
+        totalAmount: totals.totalAmount,
+
+        placeOfSupply: documentGst.placeOfSupply,
+        supplyType: documentGst.supplyType,
+        isInterState: documentGst.isInterState,
+        isExport: documentGst.isExport,
+        reverseCharge: Boolean(data.reverseCharge),
+
         vehicleNumber: data.vehicleNumber?.trim() || null,
         despatchedThrough: data.despatchedThrough?.trim() || null,
         destination: data.destination?.trim() || null,

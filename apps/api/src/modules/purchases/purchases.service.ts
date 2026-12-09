@@ -3,7 +3,13 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
-import { compare } from '@billnova/billing-engine';
+import {
+  atLeastZero,
+  compare,
+  isZero,
+  subtract,
+  sum,
+} from '@billnova/billing-engine';
 
 import {
   ComputedLine,
@@ -13,6 +19,12 @@ import {
   resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { PostingService } from '../accounting/posting.service';
+import {
+  paymentMadeDoc,
+  paymentVoucherNumber,
+  purchaseInvoiceDoc,
+} from '../accounting/document-posting';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
@@ -57,6 +69,7 @@ export class PurchasesService {
     private subscriptionService: SubscriptionService,
     private stock: StockService,
     private fiscalYears: FiscalYearService,
+    private posting: PostingService,
   ) {}
 
   // ─── Purchase Invoices ──────────────────────────────────────────────────────
@@ -366,9 +379,24 @@ export class PurchasesService {
         });
       }
 
+      // 5b. The supplier's bill, in the books: purchases and input GST
+      // debited, the supplier credited with the rounded total.
+      //
+      // Unlike an invoice there is no draft state to wait for -- recording a
+      // supplier bill *is* the accounting event -- but a CANCELLED one posts
+      // nothing.
+      if (finalStatus !== 'CANCELLED') {
+        await this.posting.postDocumentSoftly(tx, {
+          tenantId,
+          doc: purchaseInvoiceDoc(purchaseInvoice),
+          createdById,
+          strict: await this.posting.isStrict(tx, tenantId),
+        });
+      }
+
       // 6. Record payment if initial payment was made
       if (parsedInitialPaid > 0) {
-        await tx.purchasePayment.create({
+        const initialPayment = await tx.purchasePayment.create({
           data: {
             tenantId,
             vendorId,
@@ -379,6 +407,20 @@ export class PurchasesService {
             referenceNo: paymentReference?.trim() || null,
             notes: 'Initial payment upon purchase creation',
           },
+        });
+
+        // The money leaving is its own voucher, separate from the bill. Two
+        // vouchers rather than one combined entry, because that is what they
+        // are: the liability arose and then part of it was settled, and a
+        // supplier statement has to show both.
+        await this.posting.postDocumentSoftly(tx, {
+          tenantId,
+          doc: paymentMadeDoc(
+            { ...initialPayment, vendorId },
+            paymentVoucherNumber('PV', initialPayment.id),
+          ),
+          createdById,
+          strict: await this.posting.isStrict(tx, tenantId),
         });
       }
 
@@ -437,6 +479,17 @@ export class PurchasesService {
           });
         }
       }
+
+      // Out of the ledger by reversal, as everywhere else -- a soft-deleted
+      // bill is out of every figure the tenant sees, so a Trial Balance must
+      // not still carry its purchase and its input tax credit.
+      await this.posting.reverseDocument(tx, {
+        tenantId,
+        sourceType: 'PURCHASE_INVOICE',
+        sourceId: purchase.id,
+        date: purchase.date,
+        narration: `Purchase ${purchase.purchaseNumber} deleted`,
+      });
 
       return tx.purchaseInvoice.update({
         where: { id },
@@ -593,9 +646,20 @@ export class PurchasesService {
         });
 
         if (invoice) {
-          const newAmountPaid = invoice.amountPaid + parsedAmount;
-          const newAmountDue = Math.max(0, invoice.totalAmount - newAmountPaid);
-          const newStatus = newAmountDue === 0 ? 'PAID' : 'PARTIALLY_PAID';
+          // These three lines used raw JS arithmetic on Prisma `Decimal`
+          // objects, which the F1 sweep missed (roadmap R3: "silent
+          // misstatement rather than a crash").
+          //
+          // `Decimal.valueOf()` returns a *string*, so `+` concatenated
+          // instead of adding: a 50 payment against a bill with 100 already
+          // paid stored `amountPaid` as "10050". `-` happened to work, because
+          // it coerces numerically, which is why this survived -- the bill's
+          // `amountDue` looked plausible while `amountPaid` was garbage.
+          const newAmountPaid = sum(invoice.amountPaid, parsedAmount);
+          const newAmountDue = atLeastZero(
+            subtract(invoice.totalAmount, newAmountPaid),
+          );
+          const newStatus = isZero(newAmountDue) ? 'PAID' : 'PARTIALLY_PAID';
 
           await tx.purchaseInvoice.update({
             where: { id: invoice.id },
@@ -616,7 +680,7 @@ export class PurchasesService {
         },
       });
 
-      return tx.purchasePayment.create({
+      const payment = await tx.purchasePayment.create({
         data: {
           tenantId,
           vendorId,
@@ -628,6 +692,18 @@ export class PurchasesService {
           notes: notes?.trim() || null,
         },
       });
+
+      // Supplier debited, cash or bank credited.
+      await this.posting.postDocumentSoftly(tx, {
+        tenantId,
+        doc: paymentMadeDoc(
+          payment,
+          paymentVoucherNumber('PV', payment.id),
+        ),
+        strict: await this.posting.isStrict(tx, tenantId),
+      });
+
+      return payment;
     });
   }
 }

@@ -9,6 +9,7 @@ import {
   generateDocumentNumber,
   computeDocumentTotals,
   ensureShareToken,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 
 const TENANT_HEADER = {
@@ -119,13 +120,28 @@ export class QuotationsService {
         seriesType: 'QUOTATION',
       });
 
+      // Where the supply would go, decided once. A quotation posts nothing to
+      // the ledger, but it converts into a sales order and then an invoice, and
+      // those do. Deciding it here means the tax split does not change under
+      // the customer when the quotation is accepted -- which is the same class
+      // of defect as the rounding drift section 2.1 found between these paths.
+      const gst = resolveDocumentGst({
+        tenant,
+        party: customer,
+        placeOfSupply: data.placeOfSupply ?? null,
+        isExport: Boolean(data.isExport),
+      });
+
       const products = await this.loadProducts(tx, tenantId, items);
       const totals = computeDocumentTotals(
         items,
         (item) => products.get(String(item.productId || '')) || null,
         data.discountAmount,
         'salesPrice',
+        gst.isInterState,
       );
+
+      const documentGst = gst.withTotal(totals.totalAmount);
 
       const date = data.date ? new Date(data.date) : new Date();
       let validUntil = data.validUntil ? new Date(data.validUntil) : null;
@@ -148,7 +164,15 @@ export class QuotationsService {
           subTotal: totals.subTotal,
           taxAmount: totals.taxAmount,
           discountAmount: totals.discountAmount,
+          roundOff: totals.roundOff,
           totalAmount: totals.totalAmount,
+
+          placeOfSupply: documentGst.placeOfSupply,
+          supplyType: documentGst.supplyType,
+          isInterState: documentGst.isInterState,
+          isExport: documentGst.isExport,
+          reverseCharge: Boolean(data.reverseCharge),
+
           paymentTerms: data.paymentTerms?.trim() || null,
           deliveryTerms: data.deliveryTerms?.trim() || null,
           notes: data.notes?.trim() || null,
@@ -202,11 +226,16 @@ export class QuotationsService {
 
       if (Array.isArray(data.items) && data.items.length > 0) {
         const products = await this.loadProducts(tx, tenantId, data.items);
+        // The document's own inter-state determination is reused rather than
+        // re-derived. Re-deriving on edit would let an unrelated change to the
+        // customer's state code silently re-split the tax on a document that
+        // has already been sent out.
         const totals = computeDocumentTotals(
           data.items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'salesPrice',
+          existing.isInterState,
         );
 
         await tx.quotationItem.deleteMany({ where: { quotationId: id } });
@@ -214,6 +243,7 @@ export class QuotationsService {
         scalarUpdate.subTotal = totals.subTotal;
         scalarUpdate.taxAmount = totals.taxAmount;
         scalarUpdate.discountAmount = totals.discountAmount;
+        scalarUpdate.roundOff = totals.roundOff;
         scalarUpdate.totalAmount = totals.totalAmount;
         scalarUpdate.items = { create: totals.items };
       }

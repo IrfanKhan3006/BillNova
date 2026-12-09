@@ -23,6 +23,11 @@ import {
   resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 import { PrismaService } from '../../database/prisma.service';
+import { PostingService } from '../accounting/posting.service';
+import {
+  invoicePosts,
+  salesInvoiceDoc,
+} from '../accounting/document-posting';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
@@ -67,6 +72,7 @@ export class InvoicesService {
     private subscriptionService: SubscriptionService,
     private stock: StockService,
     private fiscalYears: FiscalYearService,
+    private posting: PostingService,
   ) {}
 
   async list(
@@ -520,6 +526,21 @@ export class InvoicesService {
         });
       }
 
+      // The sale, in the books. After the invoice exists, because the entry
+      // names the document that caused it; inside this transaction, because a
+      // bill that cannot be accounted for must not be saved on its own.
+      //
+      // A DRAFT or VOID bill posts nothing: a draft is not a sale yet and a
+      // void never was.
+      if (invoicePosts(finalStatus)) {
+        await this.posting.postDocumentSoftly(tx, {
+          tenantId,
+          doc: salesInvoiceDoc(invoice),
+          createdById,
+          strict: await this.posting.isStrict(tx, tenantId),
+        });
+      }
+
       // If advance payment was made at invoice creation, record initial Payment
       if (compare(amountPaid, 0) > 0 && !isDraft && !isVoid) {
         const validMethods = ['CASH', 'BANK_TRANSFER', 'CARD', 'UPI', 'OTHER'];
@@ -695,6 +716,31 @@ export class InvoicesService {
         },
       });
 
+      // 5b. The ledger follows the edit.
+      //
+      // `repostDocument` reverses what was posted before and posts the new
+      // figures as the next revision, so the Day Book shows the bill, the
+      // correction and the result. Nothing is overwritten -- an edited bill
+      // whose entry had been updated in place would silently change a period
+      // a tenant may already have reported.
+      //
+      // A bill that becomes DRAFT or VOID is reversed and not re-posted: the
+      // sale has been withdrawn.
+      if (invoicePosts(finalStatus)) {
+        await this.posting.repostDocument(tx, {
+          tenantId,
+          doc: salesInvoiceDoc(updatedInvoice),
+        });
+      } else {
+        await this.posting.reverseDocument(tx, {
+          tenantId,
+          sourceType: 'SALES_INVOICE',
+          sourceId: updatedInvoice.id,
+          date: updatedInvoice.date,
+          narration: `${updatedInvoice.invoiceNumber} is no longer a live sale`,
+        });
+      }
+
       // 6. If this was an advance bill and it is now 100% settled, auto-generate Final Tax Bill!
       let convertedInvoice: any = null;
       if (
@@ -763,6 +809,18 @@ export class InvoicesService {
         });
       }
 
+      // The sale comes out of the books by reversal, never by deletion, so
+      // the cancelled bill and its reversal both stay visible in the Day Book.
+      // Dated to the bill's own date, which the period lock above has already
+      // confirmed is open.
+      await this.posting.reverseDocument(tx, {
+        tenantId,
+        sourceType: 'SALES_INVOICE',
+        sourceId: invoice.id,
+        date: invoice.date,
+        narration: `${invoice.invoiceNumber} cancelled: ${reason.trim()}`,
+      });
+
       return tx.invoice.update({
         where: { id },
         data: {
@@ -793,6 +851,17 @@ export class InvoicesService {
           data: { outstandingBalance: { decrement: invoice.amountDue } },
         });
       }
+
+      // A soft-deleted bill is out of every figure the tenant sees, so it has
+      // to be out of the ledger too -- otherwise a Trial Balance would carry a
+      // sale that no report can show.
+      await this.posting.reverseDocument(tx, {
+        tenantId,
+        sourceType: 'SALES_INVOICE',
+        sourceId: invoice.id,
+        date: invoice.date,
+        narration: `${invoice.invoiceNumber} deleted`,
+      });
 
       return tx.invoice.update({
         where: { id },

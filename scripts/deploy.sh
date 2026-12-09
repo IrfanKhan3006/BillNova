@@ -225,6 +225,36 @@ ship() {
         mv billing-engine node_modules/@billnova/billing-engine
         [ -f dist/main.js ] || { echo 'FATAL: dist/main.js missing'; exit 1; }
         echo '  dist/main.js ok'"
+
+    # Regenerate the Prisma client against the schema we just shipped.
+    #
+    # node_modules is inherited from the previous version by `cp -a`, so the
+    # generated client is whatever the LAST deploy produced. Ship a schema with
+    # a new column and the client knows nothing about it, so every query that
+    # touches that column throws and the route 500s -- while /health stays 200
+    # and the deploy reports success.
+    #
+    # That is exactly how `accountingEnabled` shipped broken to dev on 8 Dec
+    # 2026: the migration had run, the column existed, the schema was on the
+    # server, and the client was eight hours stale. Toggling the flag in the
+    # admin UI returned "Internal server error" and the whole accounting module
+    # was dead, because assertEnabled selects that column too.
+    #
+    # Node is not on PATH for a non-interactive ssh, so it is taken from the
+    # domain's own Passenger config rather than guessed.
+    ssh "${SSH_OPTS[@]}" "$SSH_HOST" "set -e
+      D=$dest
+      NODE=\$(sed -n 's/^[[:space:]]*PassengerNodejs[[:space:]]*//p' \
+        ~/domains/$domain/public_html/.htaccess 2>/dev/null | head -1)
+      for c in \"\$NODE\" /opt/alt/alt-nodejs22/root/usr/bin/node \
+               /opt/alt/alt-nodejs20/root/usr/bin/node; do
+        if [ -n \"\$c\" ] && [ -x \"\$c\" ]; then NODE=\"\$c\"; break; fi
+      done
+      [ -x \"\$NODE\" ] || { echo 'FATAL: no node on the server to run prisma generate'; exit 1; }
+      cd \$D
+      \"\$NODE\" node_modules/prisma/build/index.js generate --schema prisma/schema.prisma >/dev/null 2>&1 \
+        || { echo 'FATAL: prisma generate failed'; exit 1; }
+      echo '  prisma client regenerated'"
   fi
 
   ssh "${SSH_OPTS[@]}" "$SSH_HOST" "set -e
@@ -252,9 +282,21 @@ verify_api() {
 verify_web() {
   step "Verifying web at $WEB_URL"
   local code bad=0 n=0
+
+  # Every page fetch here is cache-busted, and that is not belt-and-braces.
+  #
+  # Next marks a statically prerendered page `s-maxage=31536000` and Hostinger's
+  # CDN honours it, so a plain GET can return HTML from the PREVIOUS build —
+  # 23 hours stale, in the case that taught us this. That HTML names chunks the
+  # new build does not contain, so verification reported "2 of 13 assets
+  # failed" on a deploy that was in fact perfect. The reverse is worse: a
+  # genuinely broken deploy would be signed off against a cached good page.
+  local cb="cb=$(date +%s)$RANDOM"
+  local nc=(-H 'Cache-Control: no-cache' -H 'Pragma: no-cache')
+
   for p in / /login /pricing /invoices /billing; do
     for i in 1 2 3; do
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 40 "$WEB_URL$p" || true)
+      code=$(curl -s "${nc[@]}" -o /dev/null -w '%{http_code}' --max-time 40 "$WEB_URL$p?$cb" || true)
       [ "$code" = 200 ] && break; sleep 6
     done
     [ "$code" = 200 ] || die "$p returned $code"
@@ -262,7 +304,7 @@ verify_web() {
   done
 
   # 200 on a page is NOT enough — check every asset it asks for.
-  curl -s --max-time 40 "$WEB_URL/login" > "$STAGE/page.html"
+  curl -s "${nc[@]}" --max-time 40 "$WEB_URL/login?$cb" > "$STAGE/page.html"
   while IFS= read -r a; do
     [ -z "$a" ] && continue
     n=$((n+1))

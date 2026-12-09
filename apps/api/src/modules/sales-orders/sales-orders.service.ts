@@ -10,6 +10,7 @@ import {
   generateDocumentNumber,
   computeDocumentTotals,
   ensureShareToken,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 
 const TENANT_HEADER = {
@@ -312,11 +313,15 @@ export class SalesOrdersService {
 
       if (Array.isArray(data.items) && data.items.length > 0) {
         const products = await this.loadProducts(tx, tenantId, data.items);
+        // The document's own determination is reused, not re-derived: a later
+        // change to the customer's state code must not re-split the tax on an
+        // order that has already gone out.
         const totals = computeDocumentTotals(
           data.items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'salesPrice',
+          existing.isInterState,
         );
 
         await tx.salesOrderItem.deleteMany({ where: { salesOrderId: id } });
@@ -324,6 +329,7 @@ export class SalesOrdersService {
         scalarUpdate.subTotal = totals.subTotal;
         scalarUpdate.taxAmount = totals.taxAmount;
         scalarUpdate.discountAmount = totals.discountAmount;
+        scalarUpdate.roundOff = totals.roundOff;
         scalarUpdate.totalAmount = totals.totalAmount;
         scalarUpdate.items = { create: totals.items };
       }
@@ -447,13 +453,35 @@ export class SalesOrdersService {
       seriesType: 'SALES_ORDER',
     });
 
+    // The customer's state is what decides CGST+SGST versus IGST, so it has
+    // to be in hand before the lines are costed. This path did not read the
+    // customer at all before, which is why the order and the invoice it
+    // converts into could disagree about the split.
+    const customer = await tx.customer.findFirst({
+      where: { id: data.customerId, tenantId, deletedAt: null },
+      select: { id: true, gstin: true, stateCode: true },
+    });
+    if (!customer) {
+      throw new NotFoundException('Customer not found.');
+    }
+
+    const gst = resolveDocumentGst({
+      tenant,
+      party: customer,
+      placeOfSupply: data.placeOfSupply ?? null,
+      isExport: Boolean(data.isExport),
+    });
+
     const products = await this.loadProducts(tx, tenantId, data.items);
     const totals = computeDocumentTotals(
       data.items,
       (item) => products.get(String(item.productId || '')) || null,
       data.discountAmount,
       'salesPrice',
+      gst.isInterState,
     );
+
+    const documentGst = gst.withTotal(totals.totalAmount);
 
     return tx.salesOrder.create({
       data: {
@@ -470,7 +498,15 @@ export class SalesOrdersService {
         subTotal: totals.subTotal,
         taxAmount: totals.taxAmount,
         discountAmount: totals.discountAmount,
+        roundOff: totals.roundOff,
         totalAmount: totals.totalAmount,
+
+        placeOfSupply: documentGst.placeOfSupply,
+        supplyType: documentGst.supplyType,
+        isInterState: documentGst.isInterState,
+        isExport: documentGst.isExport,
+        reverseCharge: Boolean(data.reverseCharge),
+
         paymentTerms: data.paymentTerms?.trim() || null,
         deliveryTerms: data.deliveryTerms?.trim() || null,
         notes: data.notes?.trim() || null,

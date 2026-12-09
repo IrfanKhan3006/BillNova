@@ -36,6 +36,8 @@ import {
   Truck,
   Undo2,
   Redo2,
+  Scale,
+  BookOpen,
 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import InstallApp from './InstallApp';
@@ -78,6 +80,8 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
     { name: 'Payments', href: '/payments', icon: CreditCard, featureKey: 'paymentsEnabled' as const },
     { name: 'Revenue', href: '/revenue', icon: TrendingUp, featureKey: 'reportsEnabled' as const },
     { name: 'Reports', href: '/reports', icon: BarChart3, featureKey: 'reportsEnabled' as const },
+    { name: 'Accounting', href: '/accounting', icon: Scale, featureKey: 'accountingEnabled' as const, tenantAdminOnly: true },
+    { name: 'Vouchers', href: '/accounting/vouchers', icon: BookOpen, featureKey: 'accountingEnabled' as const, tenantAdminOnly: true },
     { name: 'Team Users', href: '/team', icon: UserPlus, adminOnly: true },
     { name: 'Manage Business', href: '/manage-business', icon: Building2, manageBusinessOnly: true },
     { name: 'Business Settings', href: '/business', icon: Settings },
@@ -109,6 +113,16 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
   const visibleNavItems = navItems.filter((item) => {
     // Checked before the Super Admin pass-through: they have /admin already.
     if ((item as any).manageBusinessOnly) return canManageBusiness(user);
+    // Checked before the Super Admin pass-through on purpose. The accounting
+    // API is @Roles(ADMIN) and RolesGuard does NOT let SUPER_ADMIN through, so
+    // showing these to a Super Admin would hand them a 403. Accounting belongs
+    // to a tenant; the platform owner reads it from /admin.
+    if ((item as any).tenantAdminOnly) {
+      return (
+        user?.role === 'ADMIN' &&
+        isFeatureEnabled(user?.tenant, (item as any).featureKey)
+      );
+    }
     if (user?.role === 'SUPER_ADMIN') return true;
     if (user?.role === 'USER' && !USER_PATHS.includes(item.href)) return false;
     if ((item as any).adminOnly && (user?.role !== 'ADMIN' || !isPaidPlanActive)) return false;

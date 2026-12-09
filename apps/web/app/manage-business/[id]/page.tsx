@@ -73,6 +73,7 @@ interface Detail {
   creditNotesEnabled: boolean;
   debitNotesEnabled: boolean;
   challansEnabled: boolean;
+  accountingEnabled: boolean;
   createdAt: string;
   users: TenantUser[];
   _count: { invoices: number; purchaseInvoices: number; customers: number; products: number };
@@ -172,6 +173,7 @@ export default function ManageBusinessDetailPage() {
     { label: 'Delivery Challans', on: data.challansEnabled },
     { label: 'Credit Notes', on: data.creditNotesEnabled },
     { label: 'Debit Notes', on: data.debitNotesEnabled },
+    { label: 'Accounting', on: data.accountingEnabled },
   ];
 
   const planExpired =

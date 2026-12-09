@@ -99,6 +99,10 @@ export class UpdateTenantDto {
   challansEnabled?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  accountingEnabled?: boolean;
+
+  @IsOptional()
   @IsString()
   businessType?: string;
 

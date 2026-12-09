@@ -41,6 +41,7 @@ interface User {
     creditNotesEnabled?: boolean;
     debitNotesEnabled?: boolean;
     challansEnabled?: boolean;
+    accountingEnabled?: boolean;
     salesOrdersEnabled?: boolean;
     purchaseOrdersEnabled?: boolean;
     businessType?: string;

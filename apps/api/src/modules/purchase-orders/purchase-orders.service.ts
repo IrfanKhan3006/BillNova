@@ -10,6 +10,7 @@ import {
   generateDocumentNumber,
   computeDocumentTotals,
   ensureShareToken,
+  resolveDocumentGst,
 } from '../../common/utils/document-number.util';
 
 const TENANT_HEADER = {
@@ -123,13 +124,32 @@ export class PurchaseOrdersService {
         seriesType: 'PURCHASE_ORDER',
       });
 
+      // On a purchase the state codes go in the opposite slots to a sale: the
+      // place of supply is the buyer's state -- ours -- and the supplier is the
+      // other party. Backwards, this claims IGST credit on a local purchase,
+      // which is what GSTR-2B reconciliation surfaces months later. Same
+      // reasoning as purchases.service.ts.
+      const vendor = await tx.vendor.findFirst({
+        where: { id: vendorId, tenantId, deletedAt: null },
+        select: { id: true, gstin: true, stateCode: true },
+      });
+
+      const gst = resolveDocumentGst({
+        tenant: vendor,
+        party: tenant,
+        placeOfSupply: data.placeOfSupply ?? tenant.stateCode ?? null,
+      });
+
       const products = await this.loadProducts(tx, tenantId, items);
       const totals = computeDocumentTotals(
         items,
         (item) => products.get(String(item.productId || '')) || null,
         data.discountAmount,
         'purchasePrice',
+        gst.isInterState,
       );
+
+      const documentGst = gst.withTotal(totals.totalAmount);
 
       return tx.purchaseOrder.create({
         data: {
@@ -145,7 +165,15 @@ export class PurchaseOrdersService {
           subTotal: totals.subTotal,
           taxAmount: totals.taxAmount,
           discountAmount: totals.discountAmount,
+          roundOff: totals.roundOff,
           totalAmount: totals.totalAmount,
+
+          placeOfSupply: documentGst.placeOfSupply,
+          supplyType: documentGst.supplyType,
+          isInterState: documentGst.isInterState,
+          isExport: documentGst.isExport,
+          reverseCharge: Boolean(data.reverseCharge),
+
           paymentTerms: data.paymentTerms?.trim() || null,
           deliveryAddress:
             data.deliveryAddress?.trim() || tenant.address || null,
@@ -309,11 +337,13 @@ export class PurchaseOrdersService {
 
       if (Array.isArray(data.items) && data.items.length > 0) {
         const products = await this.loadProducts(tx, tenantId, data.items);
+        // Reused, not re-derived -- see the note in the create path.
         const totals = computeDocumentTotals(
           data.items,
           (item) => products.get(String(item.productId || '')) || null,
           data.discountAmount,
           'purchasePrice',
+          existing.isInterState,
         );
 
         await tx.purchaseOrderItem.deleteMany({
@@ -323,6 +353,7 @@ export class PurchaseOrdersService {
         scalarUpdate.subTotal = totals.subTotal;
         scalarUpdate.taxAmount = totals.taxAmount;
         scalarUpdate.discountAmount = totals.discountAmount;
+        scalarUpdate.roundOff = totals.roundOff;
         scalarUpdate.totalAmount = totals.totalAmount;
         scalarUpdate.items = { create: totals.items };
       }

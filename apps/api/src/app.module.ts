@@ -24,6 +24,7 @@ import { ChallansModule } from './modules/challans/challans.module';
 import { PublicDocumentsModule } from './modules/public-documents/public-documents.module';
 import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { MailModule } from './modules/mail/mail.module';
+import { AccountingModule } from './modules/accounting/accounting.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { MailModule } from './modules/mail/mail.module';
     PaymentsModule,
     DashboardModule,
     ReportsModule,
+    AccountingModule,
     AdminModule,
     PlatformModule,
     AppointmentsModule,
