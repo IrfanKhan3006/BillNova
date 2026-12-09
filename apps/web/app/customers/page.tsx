@@ -22,6 +22,11 @@ import {
 import { toast, showConfirm } from '../store/uiStore';
 import { useAuthStore } from '../store/authStore';
 import { partyLabels, patientSummary, GENDER_OPTIONS } from '../lib/labels';
+import {
+  GST_STATE_OPTIONS,
+  describeStateCode,
+  stateCodeFromGstinInput,
+} from '../lib/gstStates';
 
 interface Customer {
   id: string;
@@ -30,6 +35,7 @@ interface Customer {
   phone?: string;
   address?: string;
   gstin?: string;
+  stateCode?: string;
   notes?: string;
   age?: number | null;
   gender?: string | null;
@@ -81,6 +87,7 @@ export default function CustomersPage() {
     phone: '',
     address: '',
     gstin: '',
+    stateCode: '',
     age: '',
     gender: '',
     outstandingBalance: 0,
@@ -200,6 +207,7 @@ export default function CustomersPage() {
       phone: '',
       address: '',
       gstin: '',
+      stateCode: '',
       age: '',
       gender: '',
       outstandingBalance: 0,
@@ -216,6 +224,7 @@ export default function CustomersPage() {
       phone: c.phone || '',
       address: c.address || '',
       gstin: c.gstin || '',
+      stateCode: c.stateCode || '',
       age: c.age ? String(c.age) : '',
       gender: c.gender || '',
       outstandingBalance: c.outstandingBalance,
@@ -373,6 +382,14 @@ export default function CustomersPage() {
                           <Mail className="h-3.5 w-3.5 text-zinc-500" />
                           {selectedCustomer.email}
                         </span>
+                      )}
+                      {selectedCustomer.stateCode && (
+                        <p className="text-xs text-zinc-400">
+                          State:{' '}
+                          <span className="text-zinc-200 font-semibold">
+                            {describeStateCode(selectedCustomer.stateCode)}
+                          </span>
+                        </p>
                       )}
                       {selectedCustomer.gstin && (
                         <span className="flex items-center gap-1">
@@ -670,10 +687,50 @@ export default function CustomersPage() {
                     type="text"
                     maxLength={15}
                     value={form.gstin}
-                    onChange={(e) => setForm({ ...form, gstin: e.target.value })}
+                    onChange={(e) => {
+                      // Fill the place of supply from the GSTIN as it is typed.
+                      // This is the only reason most parties will ever have a
+                      // state code: nobody fills in a second field by choice,
+                      // and an empty place of supply is what stops a GST
+                      // return being filed at all. An explicit choice is never
+                      // overwritten -- the place of supply is where the goods
+                      // went, which is not always the registration state.
+                      const gstin = e.target.value;
+                      const derived = stateCodeFromGstinInput(gstin);
+                      setForm((prev) => ({
+                        ...prev,
+                        gstin,
+                        stateCode:
+                          derived && !prev.stateCode ? derived : prev.stateCode,
+                      }));
+                    }}
                     className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500 uppercase"
                     placeholder="e.g. 07AAAAA1111A1Z1"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300">
+                    State / Place of Supply
+                  </label>
+                  <select
+                    value={form.stateCode}
+                    onChange={(e) =>
+                      setForm({ ...form, stateCode: e.target.value })
+                    }
+                    className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="">Not set</option>
+                    {GST_STATE_OPTIONS.map((state) => (
+                      <option key={state.code} value={state.code}>
+                        {state.name} ({state.code})
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Decides CGST + SGST or IGST on their bills, and which GST
+                    return they appear in. Filled from the GSTIN automatically.
+                  </p>
                 </div>
 
                 <div>
