@@ -424,8 +424,8 @@ Scope as planned: GST configuration per tenant; HSN/SAC master with UQC; rate-sl
 | **GSTR-2B reconciliation** | **Done** — `gstr2b.ts` (18 tests), four outcomes, credit-at-risk, defensive portal parser |
 | ITC tracking | **Partial** — totalled and netted in 3B; no eligibility field, so table 4(B) reads zero and says so |
 | E-Invoice, E-Way Bill, TDS/TCS | **Deferred. See the decision below.** |
-| Returns and register UI | **Not built** — API only |
-| Product form HSN picker | **Not built** — API validates, the form has no field |
+| Returns and register UI | **Done** — `/gst` with four tabs (sales register, purchase register, GSTR-1, GSTR-3B), CSV export, every exclusion shown with its reason |
+| Product form HSN picker | **Done** — a datalist, not a select, because the real directory is stale within weeks of shipping |
 
 GSTR-1 run end to end against `irfan-trading-co` on dev, 93 invoices: 63 B2B invoices over 2 counterparties, 3 consolidated B2CS rows, ₹2,81,270.00 taxable, ₹18,389.00 each of CGST and SGST — and **4 documents excluded with a reason each**, 3 for an undeterminable place of supply and 1 carrying 10%. The HSN summary flags 2 unfilable rows worth ₹82,170.00.
 
@@ -447,14 +447,18 @@ That is precisely the mistake §0 of this document identified and that the live 
 
 **What this means for "Phase 2 complete":** the returns an actual BillCrafts tenant must file — GSTR-1, GSTR-3B, and the 2B reconciliation that decides their credit — are built and tested. The returns none of them is liable for are not. That is the honest reading, and it is a smaller claim than "Phase 2 done".
 
+#### A regression caught before it shipped
+
+The product form has always offered `SQIN`, `RFT` and `RMTR`, and the first version of the product validation **threw** on a unit with no statutory UQC — which would have made three units the UI itself offers unsaveable. There is no UQC for square inches or for feet-based length, and mapping `RFT` to `MTR` would misstate quantity on a return (feet are not metres). It now warns and saves, and the refusal happens where it belongs: the line's UQC comes out null, the HSN summary flags the row, and GSTR-1 reports it rather than filing a wrong unit. A test pins the behaviour with the reasoning next to it. `SQMTR` turned out to have a real mapping and is now aliased to `SQM`.
+
+The general lesson, and it is the third time this phase: **the schema and the UI already disagreed with each other, and the validation found it.** Every defect in Phase 2 so far has been of that shape rather than a missing feature.
+
 #### What remains before a tenant can use any of this
 
-1. **The UI.** Every return and register is API-only. No tenant can see a GSTR-1, and `/gst/*` has no page. This is now the single largest gap and it is pure front-end work.
-2. **The product-form HSN picker.** The API validates codes; the form has no field, so all 46 products stay without one and the HSN summary stays unfilable.
-3. **Deploy.** None of Phase 2 is deployed, even to dev. It is all on `feat/phase2-gst-masters`.
-4. **The 76 undeterminable documents.** They have no place of supply and no GSTIN to derive one from. A return refuses them, correctly. Making them filable needs someone to record where those supplies went — a data task for the tenant, not a code task.
-5. **The 10% and 2% rate lines.** The register flags them and GSTR-1 excludes the document carrying one. Someone must decide whether they are test data to correct.
-6. **ITC eligibility.** Needs a field on the purchase line and a UI to set it before table 4(B) can be anything but zero.
+1. **Deploy.** None of Phase 2 is deployed, even to dev. It is all on `feat/phase2-gst-masters`, 14 commits.
+2. **The 76 undeterminable documents.** They have no place of supply and no GSTIN to derive one from. A return refuses them, correctly. Making them filable needs someone to record where those supplies went — a data task for the tenant, not a code task.
+3. **The 10% and 2% rate lines.** The register flags them and GSTR-1 excludes the document carrying one. Someone must decide whether they are test data to correct.
+4. **ITC eligibility.** Needs a field on the purchase line and a UI to set it before table 4(B) can be anything but zero.
 
 ### Phase 3 — Banking, inventory depth, expenses · ~16–20 weeks
 `Expense` module first — the doc rightly lists it as most important and it is entirely absent. Then Bank Accounts, statement import, reconciliation, cheque and PDC; then warehouses, stock transfers, stock journal, adjustments, batch and expiry, serial tracking, reorder alerts, valuation and ageing. Cost Centres and Budgets attach here as dimensions on `JournalLine` plus a budget table.
