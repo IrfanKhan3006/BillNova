@@ -1,5 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import {
+  resolveProductGst,
+  resolveProductGstPatch,
+} from '../../common/utils/product-gst.util';
 
 @Injectable()
 export class ProductsService {
@@ -105,6 +109,8 @@ export class ProductsService {
       }
     }
 
+    const gst = resolveProductGst(data);
+
     return this.prisma.product.create({
       data: {
         tenantId,
@@ -116,9 +122,11 @@ export class ProductsService {
         salesPrice: data.salesPrice ?? 0,
         purchasePrice: data.purchasePrice ?? 0,
         taxRate: data.taxRate ?? 0,
-        unit: data.unit ?? 'PCS',
+        unit: gst.unit ?? 'PCS',
         stock: data.stock ?? 0,
-        hsnCode: data.hsnCode?.trim() || null,
+        // Validated, not just trimmed: "61" and "6109abc" used to be stored
+        // and only surfaced eight months later, when a return was rejected.
+        hsnCode: gst.hsnCode,
         isService: data.isService ?? false,
       },
     });
@@ -136,6 +144,8 @@ export class ProductsService {
       }
     }
 
+    const { warning: _warning, ...gstPatch } = resolveProductGstPatch(data);
+
     return this.prisma.product.update({
       where: { id },
       data: {
@@ -147,10 +157,8 @@ export class ProductsService {
         salesPrice: data.salesPrice,
         purchasePrice: data.purchasePrice,
         taxRate: data.taxRate,
-        unit: data.unit,
         stock: data.stock,
-        hsnCode:
-          data.hsnCode !== undefined ? data.hsnCode?.trim() || null : undefined,
+        ...gstPatch,
         isService: data.isService !== undefined ? data.isService : undefined,
       },
     });

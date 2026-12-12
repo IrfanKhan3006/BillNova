@@ -10,4 +10,5 @@ export * from './fiscal-year';
 export * from './gst';
 export * from './states';
 export * from './uqc';
+export * from './hsn';
 export * from './voucher';
