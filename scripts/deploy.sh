@@ -122,7 +122,53 @@ fi
 mkdir -p "$STAGE" "$STATE_DIR"
 
 # ------------------------------------------------------------------- build web
+# R7, closed properly: sync git's apps/web into the build folder.
+#
+# This script builds from deploy/web-new, which is a FOLDER ON DISK and not
+# git. For a long time the sync was a manual step written down in the roadmap,
+# which is the same as no step at all: on 8 Dec the Phase 1 UI deployed to dev
+# as three 404s because the pages existed in git and the build folder had never
+# heard of them. A deploy that "succeeds" while serving a stale tree is worse
+# than one that fails.
+#
+# Six paths live ONLY in the build folder and must survive the sync:
+#   app/icon.png, app/apple-icon.png, app/favicon.ico  - live branding
+#   public/                                            - PWA icons, logo
+#   .env.production                                    - secrets, rewritten below
+#   next.config.ts                                     - NOT stale: it carries
+#       `output: "standalone"`, which apps/web does not and this deploy needs.
+#
+# So app/ is synced with --delete (to remove a page deleted in git) while those
+# three app-level files are excluded, and nothing else in the folder is touched.
+sync_web_source() {
+  step "Syncing apps/web -> $WEB_SRC (R7)"
+  [ -d "$REPO/apps/web/app" ] || die "missing $REPO/apps/web/app"
+
+  rsync -a --delete \
+    --exclude='icon.png' \
+    --exclude='apple-icon.png' \
+    --exclude='favicon.ico' \
+    --exclude='.DS_Store' \
+    "$REPO/apps/web/app/" "$WEB_SRC/app/"
+
+  # Config that IS tracked and should follow git. next.config.ts is deliberately
+  # absent from this list; see above.
+  for f in package.json tsconfig.json postcss.config.mjs eslint.config.mjs; do
+    [ -f "$REPO/apps/web/$f" ] && cp "$REPO/apps/web/$f" "$WEB_SRC/$f"
+  done
+
+  # Prove it rather than assume it: the deploy that shipped 404s also reported
+  # success.
+  local missing=0
+  while IFS= read -r rel; do
+    [ -f "$WEB_SRC/app/$rel" ] || { c_warn "  MISSING after sync: app/$rel"; missing=1; }
+  done < <(cd "$REPO/apps/web/app" && find . -name '*.tsx' -o -name '*.ts' | sed 's|^\./||')
+  [ "$missing" -eq 0 ] || die "the sync did not copy every source file; refusing to build a partial tree"
+  c_ok "  OK — every page and module in git is present in the build folder."
+}
+
 build_web() {
+  sync_web_source
   step "Building web for $ENVIRONMENT"
   [ -d "$WEB_SRC" ] || die "missing $WEB_SRC"
 
