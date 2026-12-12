@@ -39,6 +39,28 @@ model Tenant {
 
   gstin           String?
   stateCode       String?
+
+  // ─── GST configuration (roadmap Phase 2) ──────────────────────────────────
+  // What a return generator has to know about the tenant, and could not know
+  // from any document.
+  //
+  // aggregateTurnover decides how many HSN digits they must report -- 4 up to
+  // 5 crore, 6 above it. It is the TENANT's turnover, not the invoice value,
+  // which is the rule most people get wrong. Null means unknown, and the
+  // engine then asks for 6 digits: 6 satisfies a 4-digit obligation while 4
+  // against a 6-digit one is a rejected return, so unknown must round up.
+  //
+  // filingFrequency: "MONTHLY" | "QUARTERLY" (QRMP). It changes which periods
+  // exist, not the arithmetic, so it is a string rather than an enum until a
+  // second thing depends on it.
+  //
+  // compositionScheme matters more than it looks: a composition dealer files
+  // CMP-08 and not GSTR-1 at all, and must not charge GST on an invoice. A
+  // return generator has to refuse rather than produce an empty GSTR-1.
+  aggregateTurnover Decimal? @db.Decimal(18, 2)
+  filingFrequency   String   @default("MONTHLY")
+  compositionScheme Boolean  @default(false)
+  eInvoiceEnabled   Boolean  @default(false)
   address         String?
   phone           String?
   email           String?
@@ -419,6 +441,12 @@ model Invoice {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   tenant      Tenant            @relation(fields: [tenantId], references: [id])
   customer    Customer          @relation(fields: [customerId], references: [id])
@@ -574,6 +602,12 @@ model PurchaseInvoice {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   tenant     Tenant                @relation(fields: [tenantId], references: [id])
   vendor     Vendor                @relation(fields: [vendorId], references: [id])
@@ -745,6 +779,12 @@ model Quotation {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   paymentTerms  String?
   deliveryTerms String?
@@ -848,6 +888,12 @@ model SalesOrder {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   paymentTerms  String?
   deliveryTerms String?
@@ -958,6 +1004,12 @@ model PurchaseOrder {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   paymentTerms       String?
   deliveryAddress    String?
@@ -1118,6 +1170,12 @@ model CreditNote {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   /**
    * GST print reference, snapshotted so it survives the bill being edited.
@@ -1238,6 +1296,12 @@ model DebitNote {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   originalInvoiceNumber String?
   originalInvoiceDate   DateTime?
@@ -1354,6 +1418,12 @@ model DeliveryChallan {
   reverseCharge Boolean @default(false)
   isExport      Boolean @default(false)
   isInterState  Boolean @default(false)
+  // Why the determination is stored and not just its result: "inter-state" and
+  // "we could not tell where this went" both leave isInterState false, and a
+  // return generator must refuse the second while filing the first. The engine
+  // has always returned this; until Phase 2 the write path discarded it.
+  // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
+  placeOfSupplyBasis String @default("UNKNOWN")
 
   // Dispatch details, mirroring the fields the invoice print already carries.
   vehicleNumber     String?

@@ -171,6 +171,9 @@ export class PurchaseOrdersService {
           placeOfSupply: documentGst.placeOfSupply,
           supplyType: documentGst.supplyType,
           isInterState: documentGst.isInterState,
+          // The determination, not just its result: a return must file
+          // STATES_DIFFER and refuse UNKNOWN, and both leave isInterState false.
+          placeOfSupplyBasis: documentGst.basis,
           isExport: documentGst.isExport,
           reverseCharge: Boolean(data.reverseCharge),
 

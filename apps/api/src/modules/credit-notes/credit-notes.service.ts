@@ -527,6 +527,7 @@ export class CreditNotesService {
           select: {
             isInterState: true,
             placeOfSupply: true,
+            placeOfSupplyBasis: true,
             isExport: true,
             supplyType: true,
           },
@@ -544,6 +545,14 @@ export class CreditNotesService {
     const isInterState = credited
       ? credited.isInterState
       : gst.isInterState;
+
+    // The basis is inherited for the same reason isInterState is: a note must
+    // reverse what the bill charged. Inheriting UNKNOWN is deliberate -- if the
+    // bill's place of supply was never determined, the note's is not either,
+    // and a return must refuse the pair together rather than file one of them.
+    const placeOfSupplyBasis = credited
+      ? credited.placeOfSupplyBasis
+      : gst.basis;
 
     const products = await this.loadProducts(tx, tenantId, data.items);
     const totals = computeDocumentTotals(
@@ -604,6 +613,7 @@ export class CreditNotesService {
         placeOfSupply: documentGst.placeOfSupply,
         supplyType: credited?.supplyType ?? documentGst.supplyType,
         isInterState,
+        placeOfSupplyBasis,
         isExport: documentGst.isExport,
         reverseCharge: Boolean(data.reverseCharge),
 

@@ -477,6 +477,7 @@ export class DebitNotesService {
     let debited: {
       isInterState: boolean;
       placeOfSupply: string | null;
+      placeOfSupplyBasis: string;
       supplyType: string;
     } | null = null;
 
@@ -490,6 +491,7 @@ export class DebitNotesService {
           date: true,
           totalAmount: true,
           isInterState: true,
+          placeOfSupplyBasis: true,
           placeOfSupply: true,
           supplyType: true,
         },
@@ -533,6 +535,13 @@ export class DebitNotesService {
     });
 
     const isInterState = debited ? debited.isInterState : gst.isInterState;
+
+    // Inherited with isInterState, UNKNOWN included: if the bill's place of
+    // supply was never determined, the note's is not either, and GSTR-2
+    // reconciliation must refuse the pair together.
+    const placeOfSupplyBasis = debited
+      ? debited.placeOfSupplyBasis
+      : gst.basis;
 
     const products = await this.loadProducts(tx, tenantId, data.items);
     const totals = computeDocumentTotals(
@@ -590,6 +599,7 @@ export class DebitNotesService {
         placeOfSupply: documentGst.placeOfSupply,
         supplyType: debited?.supplyType ?? documentGst.supplyType,
         isInterState,
+        placeOfSupplyBasis,
         isExport: documentGst.isExport,
         reverseCharge: Boolean(data.reverseCharge),
 

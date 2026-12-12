@@ -10,27 +10,37 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 
 /**
- * Why the basis is derived here rather than read from a column.
+ * The stored determination, with a reconstruction for rows written before the
+ * column existed.
  *
- * `resolveSupplyPlace` returns a `basis` that distinguishes "inter-state" from
- * "we do not know where this went" -- and the write path **throws it away**.
- * Only `placeOfSupply`, `isInterState` and `isExport` are stored, so the
- * determination that a GSTR-1 generator most needs is not persisted anywhere.
+ * `placeOfSupplyBasis` is now persisted on every document type, so the normal
+ * path is to read it. But every row that predates the migration carries its
+ * default of 'UNKNOWN', and for most of them that is a lie by omission: a
+ * document with a real place of supply and a matching state had its basis
+ * determined, the write path simply discarded the answer.
  *
- * It is recoverable exactly, which is why this is not a migration: the engine
- * returns `placeOfSupply: null` precisely when it could not determine one, and
- * the write path stores that null. So a null place of supply on a non-export
- * document *is* basis UNKNOWN, with no guessing involved.
+ * So a stored 'UNKNOWN' on a document that *does* carry a place of supply is
+ * reconstructed rather than believed. The reconstruction is exact and not a
+ * guess: the engine returns a null place of supply precisely when it could not
+ * determine one, so a non-null one means it could. Any other stored value is
+ * taken as written.
  *
- * Persisting the basis properly is still worth doing -- a stored value cannot
- * drift from the rule that produced it, and this reconstruction can -- but it
- * is a migration for its own commit, and nothing needs it to be filable.
+ * This is deliberately not symmetrical -- a stored STATES_MATCH is never
+ * second-guessed. The reconstruction exists to repair a default, not to
+ * override a determination.
  */
 function basisOf(doc: {
   isExport?: boolean;
   placeOfSupply: string | null;
   isInterState?: boolean;
+  placeOfSupplyBasis?: string | null;
 }): 'EXPORT' | 'STATES_DIFFER' | 'STATES_MATCH' | 'UNKNOWN' {
+  const stored = doc.placeOfSupplyBasis;
+
+  if (stored && stored !== 'UNKNOWN') {
+    return stored as 'EXPORT' | 'STATES_DIFFER' | 'STATES_MATCH';
+  }
+
   if (doc.isExport) return 'EXPORT';
   if (!doc.placeOfSupply) return 'UNKNOWN';
   return doc.isInterState ? 'STATES_DIFFER' : 'STATES_MATCH';
@@ -89,6 +99,7 @@ export class RegistersService {
         isInterState: true,
         isExport: true,
         placeOfSupply: true,
+        placeOfSupplyBasis: true,
         items: {
           select: {
             taxRate: true,
@@ -135,6 +146,7 @@ export class RegistersService {
         id: true,
         isExport: true,
         placeOfSupply: true,
+        placeOfSupplyBasis: true,
         items: {
           select: {
             taxRate: true,
