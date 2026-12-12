@@ -348,7 +348,7 @@ Closed deliberately with three items open, because none of them is code and none
 
 > **Decision point. Considered 9 Dec 2026; Phase 2 started with R2 open. Re-read §7 before Phase 3.**
 
-### Phase 2 — Indian taxation · ~12–16 weeks · **CORE COMPLETE 12 Dec 2026; e-invoice, e-way bill and TDS/TCS deliberately deferred**
+### Phase 2 — Indian taxation · ~12–16 weeks · **CODE COMPLETE 12 Dec 2026, TESTED ON DEV; one exit gate open (the offline utility run); e-invoice, e-way bill and TDS/TCS deliberately deferred**
 
 **Workstream 1, in progress: GST configuration, HSN/SAC master, rate-slab registers.** Chosen as the first piece because everything else in the phase reads from it, and because the rate-slab registers are the readable intermediate that makes a return's figures checkable by hand before any portal schema is involved.
 
@@ -474,7 +474,67 @@ Deployed to `dev.billcrafts.com` / `api-dev.billcrafts.com` as `dev-202612121828
 3. **The 10% and 2% rate lines.** The register flags them and GSTR-1 excludes the document carrying one. Someone must decide whether they are test data to correct.
 4. **ITC eligibility.** Needs a field on the purchase line and a UI to set it before table 4(B) can be anything but zero.
 
+#### End-to-end test on dev — 12 December 2026
+
+Both phases exercised against a tenant created for the purpose (fresh, accounting-enabled, GSTIN `27AAPFU0939F1ZV`, state 27), rather than by inspecting routes. **The test found a blocking defect that inspection had missed**, which is the argument for running it.
+
+**The first invoice of every accounting-enabled tenant was being lost.** `POST /invoices` returned 500 on a fresh tenant. `P2028`: the transaction expired at 5854 ms against Prisma's 5000 ms default. Three causes, all fixed in `9a791361`:
+
+1. **The chart of accounts was seeded inside the document's transaction.** `ensureSeeded` runs on the posting path so a tenant gets its chart the first time it bills, and it was handed the caller's `tx` — putting 40 inserts in the middle of saving an invoice. It now writes on its own connection. Committing the chart separately is not a compromise: the chart is tenant master data, idempotent and additive, and if the document then rolls back the tenant holds a correct chart, which is what the retry wants.
+2. **The seed made one round trip per row.** Groups must go in parents-first, but groups *within* a level need not, so each level is now one `createMany` plus one read of the ids — about 40 round trips become 7. `skipDuplicates` makes two concurrent seeds of the same tenant harmless rather than a unique violation.
+3. **The 5 s ceiling was too low regardless.** The API is on Hostinger and the database is Neon behind a pooler, so every statement in a transaction pays a real round trip, and a document save is a long sequence of them — measured at 3–4 s on dev with no seeding involved. It was fitting inside the default with no margin. Raised to 20 s in `PrismaService`.
+
+**Why this lost the invoice and not merely the ledger entry, which is the part worth remembering:** P2028 aborts the transaction, not the statement. By the time `postDocumentSoftly` caught the error — the function whose entire purpose is to let a posting failure pass *without* losing the document — the transaction it would have committed the document in was already dead. A slow ledger write took the invoice with it. A soft-failure path is only soft if the failure it catches leaves the transaction usable.
+
+| Checked | Result |
+|---|---|
+| First-ever invoice on a fresh tenant | **201 in 5.97 s** — above the old ceiling, so this is the request that used to fail. Later invoices 2.5 s |
+| GST split | intra 27→27 → CGST 180 + SGST 180; inter 27→29 → IGST 540 |
+| Place-of-supply basis | `STATES_MATCH`, `STATES_DIFFER`, `UNKNOWN` all stored correctly, including on inward bills |
+| State derivation | customer and vendor GSTIN → 29; explicit → 27; absent → null |
+| UQC | product `KG` → line `KGS`, end to end |
+| Trial balance | **ties** — debtors ₹7,080 = sales ₹6,000 + tax ₹1,080 |
+| Balance sheet | `difference 0`, `balances true`; assets ₹7,080 = liabilities ₹1,080 + profit ₹6,000 |
+| Outward register | ₹6,000 taxable, *and* separately names the ₹1,000 it cannot determine |
+| GSTR-1 | ₹5,000 — refuses the undeterminable invoice by number with a readable reason. **Register and return reconcile to the rupee**, which is the invariant worth keeping |
+| GSTR-3B | derived from the GSTR-1; propagates `basedOnCompleteGstr1: false` and `excludedFromGstr1: 1` |
+| Portal JSON | `fp 122026`, `idt` dd-mm-yyyy, b2b grouped by `ctin`, `itms`/`itm_det` |
+| GSTR-2B | all four outcomes produced; **`SUP/002` matched `SUP-002`**, so the separator-stripping key works; credit-at-risk ₹90, unclaimed ₹720 |
+| `/gst` UI | 200, and the page's code is in the shipped JS chunk — R7 holding |
+
+A second trap found in passing: **`packages/database/src/generated` is 27 committed, stale Prisma-client files that nothing imports.** A test script written against it typechecked happily against a client that had never heard of `accountingEnabled`. That is R10 with a loaded gun left in the repo, and it should be deleted.
+
+**Why Phase 2 is not being called "complete" outright.** Its own exit criterion is a GSTR-1 accepted by the portal's offline validation utility without manual edit. That is a desktop tool run against a real GSTIN and it remains **yours to run**. The gate is independent of Phase 3's scope, so Phase 3 opens rather than waiting on it — but it is recorded as open, not quietly closed.
+
 ### Phase 3 — Banking, inventory depth, expenses · ~16–20 weeks
+
+#### Measured baseline, 12 December 2026 — read this before believing the scope below
+
+Phase 2's most repeated lesson was that **this document has been wrong about what already exists**, in one direction: it claimed "no UQC anywhere" when all eight line tables had the columns. So Phase 3 was opened by measuring rather than by trusting the paragraph that follows. It was wrong again, the same way.
+
+**Already built, mostly by Phase 0, and listed below as though it were not:**
+
+| Phase 3 item | Actual state |
+|---|---|
+| Warehouses | **Model exists** — `Warehouse`, with `StockMovement.warehouseId` and a `(tenantId, warehouseId, productId)` index. Referenced by `stock.service.ts` |
+| Batch, expiry, serial tracking | **Columns exist** on `StockMovement`, with a comment saying nothing writes them yet and they are there so Phase 3 need not rewrite the table |
+| Stock valuation | `StockMovement.rate` already captured per movement — cost in, price out — explicitly for FIFO or weighted average |
+| Stock transfers and adjustments | The movement `type` vocabulary already reserves `TRANSFER_IN`, `TRANSFER_OUT`, `ADJUSTMENT` |
+| Expense and bank groups in the chart | `DIRECT_EXPENSES`, `INDIRECT_EXPENSES`, `BANK_ACCOUNTS`, `CASH_IN_HAND`, `FIXED_ASSETS`, `LOANS` all seeded |
+| Vendor payments | Exist, with period locking |
+| A single posting entry point | Phase 1. Anything new posts through `PostingService` or not at all |
+
+**Genuinely missing, and the real shape of the work:**
+
+1. **There is no `Expense` model.** Confirmed: 41 models, none of them an expense. The roadmap is right about this one.
+2. **The expense groups are empty.** Of 20 seeded ledgers, exactly **one** sits in an expense group — `ROUND_OFF`, in `INDIRECT_EXPENSES`. There is no Rent, Salaries, Electricity, Telephone, Freight, Bank Charges or Professional Fees. *The groups exist with almost nothing in them*, so even with an `Expense` model there is nothing to debit. This reorders workstream 1: **the expense chart comes before the expense document**, and because it extends the default chart it lands on R6 (the chart has still not been reviewed by a practising CA) rather than dodging it.
+3. **There is no `BankAccount` entity.** `BANK` is a single ledger with no account number, IFSC or opening balance, so there is nothing for a statement import to reconcile *against*. Statement import, reconciliation, cheque and PDC all sit behind that one model.
+4. **No stock transfer, stock journal or adjustment document.** The movement vocabulary is reserved but there is no way to create one, and `batchNumber`/`serialNumber`/`expiryDate` have no writer.
+5. **No cost centres or budgets.** These attach as dimensions on `JournalLine`, which means a migration on the one table Phase 1 made append-only — worth planning rather than discovering.
+
+**Order of work, therefore:** seed the expense chart (and put R6's six questions in front of a CA while it is the live question) → `Expense` model, voucher-based, posting through `PostingService` → `BankAccount` → statement import and reconciliation → stock documents that write the dimensions already in the table → cost centres and budgets last, because they migrate `JournalLine`.
+
+
 `Expense` module first — the doc rightly lists it as most important and it is entirely absent. Then Bank Accounts, statement import, reconciliation, cheque and PDC; then warehouses, stock transfers, stock journal, adjustments, batch and expiry, serial tracking, reorder alerts, valuation and ageing. Cost Centres and Budgets attach here as dimensions on `JournalLine` plus a budget table.
 
 ### Phase 4 — Enterprise and breadth · ~24+ weeks
