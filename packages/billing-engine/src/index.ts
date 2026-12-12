@@ -12,4 +12,5 @@ export * from './states';
 export * from './uqc';
 export * from './hsn';
 export * from './registers';
+export * from './gstr1';
 export * from './voucher';

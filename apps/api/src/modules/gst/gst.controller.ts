@@ -6,6 +6,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { Gstr1Service } from './gstr1.service';
 import { RegistersService } from './registers.service';
 
 /**
@@ -23,7 +24,10 @@ import { RegistersService } from './registers.service';
 @Roles(Role.ADMIN)
 @Controller('gst')
 export class GstController {
-  constructor(private readonly registers: RegistersService) {}
+  constructor(
+    private readonly registers: RegistersService,
+    private readonly gstr1: Gstr1Service,
+  ) {}
 
   @Get('registers/outward')
   @ApiOperation({
@@ -47,6 +51,31 @@ export class GstController {
   ) {
     const period = resolvePeriod(from, to);
     return this.registers.inward(user.tenantId, period.from, period.to);
+  }
+  @Get('gstr1')
+  @ApiOperation({
+    summary: 'GSTR-1 for the period, with the documents it had to exclude',
+  })
+  async gstr1Return(
+    @CurrentUser() user: { tenantId: string },
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const period = resolvePeriod(from, to);
+    return this.gstr1.build(user.tenantId, period.from, period.to);
+  }
+
+  @Get('gstr1/json')
+  @ApiOperation({
+    summary: "GSTR-1 as the portal's offline utility expects it",
+  })
+  async gstr1Json(
+    @CurrentUser() user: { tenantId: string },
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const period = resolvePeriod(from, to);
+    return this.gstr1.portalJson(user.tenantId, period.from, period.to);
   }
 }
 
