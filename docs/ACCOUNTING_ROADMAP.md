@@ -453,9 +453,23 @@ The product form has always offered `SQIN`, `RFT` and `RMTR`, and the first vers
 
 The general lesson, and it is the third time this phase: **the schema and the UI already disagreed with each other, and the validation found it.** Every defect in Phase 2 so far has been of that shape rather than a missing feature.
 
+#### Dev deploy record — 12 December 2026
+
+Deployed to `dev.billcrafts.com` / `api-dev.billcrafts.com` as `dev-202612121828`, both apps. Verified by inspection, not by the deploy log:
+
+| Checked | Result |
+|---|---|
+| Migration | `20261212100000_gst_config_and_place_of_supply_basis` applied to the Neon `dev` branch |
+| Backfills | Place-of-supply basis (184 written, 76 unknowable, 1 conflict) and UQC (174 filled, 1 corrected) applied, both idempotent on a second run |
+| Web | `/gst` 200; `.next/server/app/gst` present in the shipped build |
+| API | `dist/modules/gst/` present; `/gst/registers/outward`, `/gst/gstr1`, `/gst/gstr3b`, `/gst/gstr1/json` and `POST /gst/gstr2b/reconcile` all answer **401, not 404** — registered and gated |
+| Logs | API stderr clean; Prisma client regenerated on the server by the deploy |
+
+**R7 is now closed in code rather than in prose.** `scripts/deploy.sh` syncs `apps/web` into `deploy/web-new` before building, preserving the six live-only paths, and then *verifies* that every `.ts`/`.tsx` under `apps/web/app` reached the build folder — dying before the build if any did not. This deploy proved the point: the folder was missing `app/gst`, `gstStates.ts` and `hsnSuggestions.ts` entirely, so the Phase 2 UI would have shipped as 404s in exactly the way the Phase 1 UI did on 8 December. A manual step written down in a document is the same as no step at all.
+
 #### What remains before a tenant can use any of this
 
-1. **Deploy.** None of Phase 2 is deployed, even to dev. It is all on `feat/phase2-gst-masters`, 14 commits.
+1. ~~**Deploy to dev.**~~ **Done, 12 Dec 2026.** Production is a separate decision; the current plan is one combined Phase 1 + Phase 2 go-live.
 2. **The 76 undeterminable documents.** They have no place of supply and no GSTIN to derive one from. A return refuses them, correctly. Making them filable needs someone to record where those supplies went — a data task for the tenant, not a code task.
 3. **The 10% and 2% rate lines.** The register flags them and GSTR-1 excludes the document carrying one. Someone must decide whether they are test data to correct.
 4. **ITC eligibility.** Needs a field on the purchase line and a UI to set it before table 4(B) can be anything but zero.
