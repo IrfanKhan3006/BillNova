@@ -167,10 +167,21 @@ export const DEFAULT_LEDGER_GROUPS: readonly LedgerGroup[] = [
 ];
 
 /**
- * The ledgers the engine itself posts to. Every `code` here appears in
- * `DEFAULT_POSTING_MAP` in `posting.ts`; the two are asserted consistent by
- * the test suite, so deleting a ledger here fails a test rather than
- * producing a runtime posting error in front of a user.
+ * The default ledgers.
+ *
+ * Two kinds live here, and the difference matters. **Engine-posted** ledgers
+ * are named by `DEFAULT_POSTING_MAP` in `posting.ts` and are written
+ * automatically when a document posts; the test suite asserts that every slot
+ * the map uses has a ledger, so deleting one fails a test rather than
+ * producing a runtime posting error in front of a user. **Operational**
+ * ledgers -- the expense heads below -- are never chosen by the engine. A
+ * person picks one when they record an expense, which is why they are not
+ * `reserved`: a tenant may regroup Freight from indirect to direct, and only
+ * they know which it is for their trade.
+ *
+ * The invariant runs one way only, deliberately: every posting slot must have
+ * a ledger, but not every ledger need be a posting slot. The reverse would
+ * forbid exactly the operational heads a working chart needs.
  */
 export const DEFAULT_LEDGERS: readonly Ledger[] = [
   // Trading
@@ -339,6 +350,191 @@ export const DEFAULT_LEDGERS: readonly Ledger[] = [
     group: 'INDIRECT_EXPENSES',
     nature: 'EXPENSE',
     reserved: true,
+  },
+
+
+  // --- Operating expense heads (Phase 3) -------------------------------
+  //
+  // WHY THESE EXIST
+  // Before Phase 3, exactly one of twenty seeded ledgers sat in an expense
+  // group -- ROUND_OFF, above. The groups were there and all but empty, so a
+  // tenant recording rent had nothing to debit. An expense document without
+  // an expense chart is a form with an empty dropdown.
+  //
+  // NONE OF THESE IS `reserved`
+  // The engine never selects one; a person does, when they record the
+  // expense. So a tenant may rename them, regroup them, or switch off the
+  // ones their trade does not use. The direct/indirect split below is the one
+  // judgement in the list, and it is the one most likely to need moving --
+  // see the note on freight.
+  //
+  // THE DIRECT/INDIRECT SPLIT IS NOT COSMETIC
+  // Direct expenses sit above gross profit and indirect ones below it, so
+  // misfiling a head misstates gross margin while leaving net profit right.
+  // That is a difference a CA will query and a P&L reader will not notice,
+  // which is why each placement below carries its reason.
+
+  // Direct: part of the cost of getting goods into saleable condition, so
+  // they belong above gross profit.
+  /// Inward freight is part of what the goods cost, so it is direct. Freight
+  /// *outward* is a cost of selling and is indirect -- they are two ledgers
+  /// below for that reason, and merging them is the most common error here.
+  {
+    code: 'FREIGHT_INWARD',
+    name: 'Freight & Carriage Inward',
+    group: 'DIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Direct where packing is part of making the goods saleable. A trader who
+  /// only packs for dispatch should regroup this to indirect.
+  {
+    code: 'PACKING_CHARGES',
+    name: 'Packing Charges',
+    group: 'DIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Direct for a manufacturer. A trading business has no production to power
+  /// and should regroup this, or use Electricity below instead.
+  {
+    code: 'POWER_AND_FUEL',
+    name: 'Power & Fuel',
+    group: 'DIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Labour that works on the goods. Office and management pay is Salaries,
+  /// below, and the distinction is the same one as freight: it moves gross
+  /// profit.
+  {
+    code: 'DIRECT_WAGES',
+    name: 'Wages',
+    group: 'DIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'LOADING_UNLOADING',
+    name: 'Loading & Unloading',
+    group: 'DIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+
+  // Indirect: the cost of running the business, below gross profit.
+  {
+    code: 'RENT',
+    name: 'Rent',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Office, sales and management pay. See DIRECT_WAGES.
+  {
+    code: 'SALARIES',
+    name: 'Salaries',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'ELECTRICITY',
+    name: 'Electricity Charges',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'TELEPHONE_INTERNET',
+    name: 'Telephone & Internet',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// A cost of selling, not of the goods. See FREIGHT_INWARD.
+  {
+    code: 'FREIGHT_OUTWARD',
+    name: 'Freight Outward',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Kept separate from interest: bank charges usually carry GST and interest
+  /// does not, so an expense that claims input credit must not be mixed with
+  /// one that cannot.
+  {
+    code: 'BANK_CHARGES',
+    name: 'Bank Charges',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Interest is exempt from GST, so no input credit arises. See BANK_CHARGES.
+  {
+    code: 'INTEREST_PAID',
+    name: 'Interest Paid',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// The head most likely to attract TDS under 194J. Phase 2 deferred TDS with
+  /// a recorded trigger; when it arrives it attaches to heads like this one.
+  {
+    code: 'PROFESSIONAL_FEES',
+    name: 'Professional & Legal Fees',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Revenue repairs only. Work that lengthens an asset's life is capital and
+  /// belongs in Fixed Assets, not here -- a distinction that decides whether
+  /// the amount hits this year's profit or is depreciated over several.
+  {
+    code: 'REPAIRS_MAINTENANCE',
+    name: 'Repairs & Maintenance',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'PRINTING_STATIONERY',
+    name: 'Printing & Stationery',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'TRAVEL_CONVEYANCE',
+    name: 'Travelling & Conveyance',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'ADVERTISEMENT',
+    name: 'Advertisement & Marketing',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'INSURANCE',
+    name: 'Insurance',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// Municipal and statutory levies that are an expense. NOT for GST: output
+  /// tax is a liability and input tax is an asset, both under Duties & Taxes.
+  /// Booking GST here would overstate expenses and lose the credit.
+  {
+    code: 'RATES_AND_TAXES',
+    name: 'Rates & Taxes',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'COMMISSION_PAID',
+    name: 'Commission Paid',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  {
+    code: 'OFFICE_EXPENSES',
+    name: 'Office Expenses',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+  },
+  /// A real head, not a dumping ground: anything recurring here deserves its
+  /// own ledger, and a large balance in it is a sign the chart needs one.
+  {
+    code: 'MISC_EXPENSES',
+    name: 'Miscellaneous Expenses',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
   },
 ];
 

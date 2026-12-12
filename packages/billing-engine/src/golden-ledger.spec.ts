@@ -169,6 +169,63 @@ describe('chart of accounts', () => {
       DEFAULT_LEDGERS.find((l) => l.code === 'ROUND_OFF'),
     ).toBeDefined();
   });
+
+  // --- Operating expense heads (Phase 3) ---------------------------------
+
+  it('has operating expense heads, not just an empty expense group', () => {
+    // The regression this guards is the state Phase 3 found: the expense
+    // groups existed and exactly one ledger -- ROUND_OFF -- sat in them, so a
+    // tenant recording rent had nothing to debit.
+    const operational = DEFAULT_LEDGERS.filter(
+      (l) => l.nature === 'EXPENSE' && l.code !== 'ROUND_OFF',
+    );
+    expect(operational.length).toBeGreaterThan(10);
+  });
+
+  it('leaves every operational expense head unreserved, so it can be regrouped', () => {
+    // `reserved` stops a ledger being moved between groups, which is right for
+    // one the engine posts to and wrong for one a person chooses. Whether
+    // Packing or Power is direct or indirect depends on the trade, and only
+    // the tenant knows -- so these must stay movable.
+    const postedTo = new Set(Object.values(DEFAULT_POSTING_MAP));
+    const operational = DEFAULT_LEDGERS.filter(
+      (l) => l.nature === 'EXPENSE' && !postedTo.has(l.code),
+    );
+
+    expect(operational.length).toBeGreaterThan(0);
+    expect(
+      operational.filter((l) => l.reserved).map((l) => l.code),
+    ).toEqual([]);
+  });
+
+  it('keeps freight inward direct and freight outward indirect', () => {
+    // Pinned because it is the placement most likely to be "tidied" into one
+    // ledger. Inward freight is part of what the goods cost and sits above
+    // gross profit; outward freight is a cost of selling and sits below it.
+    // Merging them leaves net profit correct and gross margin wrong, which is
+    // the kind of error a P&L reader will not see.
+    const find = (code: string) =>
+      DEFAULT_LEDGERS.find((l) => l.code === code);
+
+    expect(find('FREIGHT_INWARD')?.group).toBe('DIRECT_EXPENSES');
+    expect(find('FREIGHT_OUTWARD')?.group).toBe('INDIRECT_EXPENSES');
+  });
+
+  it('does not route GST through Rates & Taxes', () => {
+    // Rates & Taxes is for municipal and statutory levies that are genuinely
+    // an expense. Output GST is a liability and input GST an asset; booking
+    // either here would overstate expenses and lose the credit.
+    const ratesAndTaxes = DEFAULT_LEDGERS.find(
+      (l) => l.code === 'RATES_AND_TAXES',
+    );
+    expect(ratesAndTaxes?.nature).toBe('EXPENSE');
+
+    const taxSlots = Object.entries(DEFAULT_POSTING_MAP)
+      .filter(([slot]) => /cgst|sgst|igst|cess/i.test(slot))
+      .map(([, code]) => code);
+    expect(taxSlots).not.toContain('RATES_AND_TAXES');
+    expect(taxSlots.length).toBeGreaterThan(0);
+  });
 });
 
 describe('golden ledger: every entry', () => {
