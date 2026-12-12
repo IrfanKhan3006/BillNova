@@ -379,10 +379,12 @@ Three things follow, and they reorder the work:
 | Capture on every party write path | **Done** — one shared `resolvePartyGst`, 19 tests. Four paths disagreed; three were wrong |
 | State picker on the customer form | **Done** — derives from the GSTIN as it is typed |
 | Backfill existing parties | **Done, applied on dev** — 9 filled, 4 unparseable GSTINs reported, 84 parties without a GSTIN, 0 conflicts, second run a no-op |
-| UQC derivation from `Product.unit` | Next |
-| Seeded HSN/SAC master | Not started |
-| Rate-slab registers | Not started |
-| Decide the 10% and 2% lines | Open — two invoice lines carry rates no GST slab allows |
+| UQC derivation from `Product.unit` | **Done** — `uqc.ts`, 19 tests; backfill applied on dev (174 filled, 1 corrected, 0 unmapped) |
+| HSN/SAC master and validation | **Done** — `hsn.ts` (27 tests) + `product-gst.util.ts` (15 tests), wired into the product write path |
+| Rate-slab register and HSN summary | **Done** — `registers.ts` (18 tests), served by `GET /gst/registers/{outward,inward}` |
+| Decide the 10% and 2% lines | Open — the register now **flags** them rather than hiding them, so the decision is visible rather than urgent |
+| HSN picker on the product form | Not started — API validates, the form has no picker |
+| Register UI | Not started — API only |
 
 **The capture bug was wider than the measurement suggested.** Four write paths touched these fields and only one was right. `customers.service` wrote `gstin` and never wrote `stateCode` at all, which is the 0-of-49. `createVendor` derived the code as `gstin.slice(0, 2)` with no validation, so a malformed GSTIN stored two arbitrary characters as a state. The vendor created inline from a purchase bill wrote the GSTIN and skipped the state code, reproducing the customers bug on the vendor side. Only `business.service`, for the tenant's own profile, did it properly — via a GSTIN verification call that already exists and that Phase 2's GSTIN validation should reuse rather than replace.
 
@@ -391,6 +393,18 @@ Two decisions worth recording because a later change will want to undo them:
 1. **`checkGstin` validates shape and the state master, deliberately not the check digit.** The 15th character is a mod-36 checksum; rejecting on it would refuse a GSTIN a user has read correctly off a supplier's invoice if our own character table is wrong, and a refused real GSTIN is a worse failure than an accepted fake one when the portal will check it anyway. A test asserts a bad check digit is *accepted*, so the decision has to be argued with rather than quietly "fixed".
 
 2. **The backfill derives from the GSTIN only, never from an address, and never recomputes a document.** 84 of 97 parties have no GSTIN and are reported rather than guessed at — a walk-in retail customer has no state code and needs none until someone records where the goods went. Recomputing historic splits against newly-known state codes is a separate script and a separate decision, because turning a CGST/SGST document into an IGST one changes a figure a customer has already been given.
+
+**Three more defects found while building the masters, each of the same shape — a column that existed and was filled wrongly or not at all:**
+
+1. **`KG` is not a UQC; `KGS` is.** `computeDocumentTotals` passed `Product.unit` straight through as the line's UQC, so every kilogram line carried a code the portal's HSN summary rejects. Four live products use KG. Of the five units in use across 46 products, three are valid codes by luck of spelling and two are not. An existing test asserted `uqc === 'KG'`, which pinned the bug rather than the behaviour.
+
+2. **`hsnCode` was stored unvalidated**, so `61` (a chapter, not reportable) and `6109abc` would sit in the column until a return was generated months later and rejected with no clue why. Validation is now strict on content and still lenient on absence — mandatory would have broken every product edit on day one for tenants who have never been asked for an HSN code.
+
+3. **The place-of-supply `basis` is computed on every document write and thrown away.** Only `placeOfSupply`, `isInterState` and `isExport` are stored, so the determination a GSTR-1 generator most needs is not persisted. It is recoverable exactly — the engine returns a null place of supply precisely when it could not determine one — so the register reconstructs it rather than forcing a migration. **Worth persisting properly later:** a stored value cannot drift from the rule that produced it, and a reconstruction can.
+
+**The registers, run against the busiest live tenant on dev** (93 invoices, 100 lines): 0% ₹34,910.53 · 5% ₹60,760.00 · 18% ₹1,88,000.00 · **10% ₹2,000.00 flagged as not a GST slab** · 3 lines with an undetermined place of supply (₹2,400.53) · **2 HSN rows unfilable for want of a code (₹86,570.53)** · and the two reports tie exactly on taxable value and tax, which is the invariant worth keeping: if they ever disagree, one of them is dropping rows.
+
+A non-statutory slab is **flagged and kept in the totals** rather than excluded. It is money that was really collected, so dropping it would make the register disagree with the books — and hiding it is precisely how 10% reaches a return.
 
 Scope as planned: GST configuration per tenant; HSN/SAC master with UQC; rate-slab registers; GSTR-1 and GSTR-3B as portal-schema JSON plus Excel; GSTR-2A/2B import and reconciliation; ITC tracking; TDS/TCS. **E-Invoice and E-Way Bill last** — they need a GSP/IRP provider, credential storage, idempotent IRN generation with retry, and cancellation windows. Build them as an outbound adapter with a sandbox stub so vendor onboarding never blocks the rest.
 **Done when** a GSTR-1 JSON generated from real tenant data is accepted by the portal's offline validation utility without manual edit.
