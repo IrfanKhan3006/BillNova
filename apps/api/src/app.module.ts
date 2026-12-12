@@ -25,6 +25,7 @@ import { PublicDocumentsModule } from './modules/public-documents/public-documen
 import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { MailModule } from './modules/mail/mail.module';
 import { AccountingModule } from './modules/accounting/accounting.module';
+import { GstModule } from './modules/gst/gst.module';
 
 @Module({
   imports: [
@@ -55,6 +56,7 @@ import { AccountingModule } from './modules/accounting/accounting.module';
     DashboardModule,
     ReportsModule,
     AccountingModule,
+    GstModule,
     AdminModule,
     PlatformModule,
     AppointmentsModule,
