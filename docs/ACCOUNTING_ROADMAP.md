@@ -348,7 +348,7 @@ Closed deliberately with three items open, because none of them is code and none
 
 > **Decision point. Considered 9 Dec 2026; Phase 2 started with R2 open. Re-read §7 before Phase 3.**
 
-### Phase 2 — Indian taxation · ~12–16 weeks · **STARTED 9 Dec 2026**
+### Phase 2 — Indian taxation · ~12–16 weeks · **CORE COMPLETE 12 Dec 2026; e-invoice, e-way bill and TDS/TCS deliberately deferred**
 
 **Workstream 1, in progress: GST configuration, HSN/SAC master, rate-slab registers.** Chosen as the first piece because everything else in the phase reads from it, and because the rate-slab registers are the readable intermediate that makes a return's figures checkable by hand before any portal schema is involved.
 
@@ -407,7 +407,54 @@ Two decisions worth recording because a later change will want to undo them:
 A non-statutory slab is **flagged and kept in the totals** rather than excluded. It is money that was really collected, so dropping it would make the register disagree with the books — and hiding it is precisely how 10% reaches a return.
 
 Scope as planned: GST configuration per tenant; HSN/SAC master with UQC; rate-slab registers; GSTR-1 and GSTR-3B as portal-schema JSON plus Excel; GSTR-2A/2B import and reconciliation; ITC tracking; TDS/TCS. **E-Invoice and E-Way Bill last** — they need a GSP/IRP provider, credential storage, idempotent IRN generation with retry, and cancellation windows. Build them as an outbound adapter with a sandbox stub so vendor onboarding never blocks the rest.
-**Done when** a GSTR-1 JSON generated from real tenant data is accepted by the portal's offline validation utility without manual edit.
+**Done when** a GSTR-1 JSON generated from real tenant data is accepted by the portal's offline validation utility without manual edit. **Code complete; the utility run is yours to make** — it is a desktop tool run against a real GSTIN, and no amount of schema-matching here substitutes for it.
+
+#### What was built, 9–12 December 2026
+
+| Piece | State |
+|---|---|
+| State master and place-of-supply capture | **Done** — `states.ts` (27 tests), one shared `resolvePartyGst` (19 tests), customer form picker, backfill applied on dev |
+| UQC master | **Done** — `uqc.ts` (19 tests); found and fixed `KG`-for-`KGS`; 175 lines backfilled on dev |
+| HSN/SAC master, digit rule, validation | **Done** — `hsn.ts` (27 tests) + `product-gst.util.ts` (15 tests) |
+| Rate-slab register and HSN summary | **Done** — `registers.ts` (18 tests), `GET /gst/registers/{outward,inward}` |
+| Tenant GST configuration | **Done** — turnover, filing frequency, composition scheme, e-invoice flag; migration `20261212100000` |
+| `placeOfSupplyBasis` persisted on all 8 document types | **Done** — migration + all write paths + backfill (184 written, 76 genuinely unknowable, 1 conflict found) |
+| **GSTR-1** | **Done** — `gstr1.ts` (27 tests), tables + portal JSON, `GET /gst/gstr1` and `/gst/gstr1/json` |
+| **GSTR-3B** | **Done** — `gstr3b.ts` (14 tests), built *from* the GSTR-1 so the two cannot drift |
+| **GSTR-2B reconciliation** | **Done** — `gstr2b.ts` (18 tests), four outcomes, credit-at-risk, defensive portal parser |
+| ITC tracking | **Partial** — totalled and netted in 3B; no eligibility field, so table 4(B) reads zero and says so |
+| E-Invoice, E-Way Bill, TDS/TCS | **Deferred. See the decision below.** |
+| Returns and register UI | **Not built** — API only |
+| Product form HSN picker | **Not built** — API validates, the form has no field |
+
+GSTR-1 run end to end against `irfan-trading-co` on dev, 93 invoices: 63 B2B invoices over 2 counterparties, 3 consolidated B2CS rows, ₹2,81,270.00 taxable, ₹18,389.00 each of CGST and SGST — and **4 documents excluded with a reason each**, 3 for an undeterminable place of supply and 1 carrying 10%. The HSN summary flags 2 unfilable rows worth ₹82,170.00.
+
+#### Decision: E-Invoice, E-Way Bill and TDS/TCS are deferred, not forgotten
+
+Taken as tech lead on 12 December 2026, against the live numbers rather than the feature list.
+
+| Obligation | Threshold | Largest live tenant | Gap |
+|---|---|---|---|
+| E-Invoice (IRN & QR) | ₹5 crore turnover | ₹4.14 lakh (`makki`, all time) | **~120× below** |
+| TCS under 206C(1H) | ₹50 lakh from one buyer | ₹4.14 lakh total, all buyers | **~12× below** |
+| E-Way Bill | ₹50,000 per consignment | Occasionally possible | Needs the same GSP integration as e-invoice |
+
+**Not one current tenant is within an order of magnitude of any of these thresholds.** Building them now would mean shipping an IRP integration, credential storage, idempotent IRN generation with retry, and cancellation windows — weeks of work with a vendor contract attached — for an obligation no tenant has.
+
+That is precisely the mistake §0 of this document identified and that the live data proved: Credit Notes, Debit Notes and Delivery Challans are fully built, flagged and shipped, and have **never been used once**. Doing it again, with a paid external dependency this time, would be choosing to repeat a known error.
+
+**What is done instead:** the adapter boundary is designed and the configuration exists (`Tenant.eInvoiceEnabled`, already in the schema), so the integration slots in without touching the return code. **The triggers are explicit** — start GSP/IRP procurement when any tenant's trailing-twelve-month turnover passes ₹3 crore, which gives roughly two quarters of headroom before the ₹5 crore obligation bites, and build TCS when any single buyer passes ₹35 lakh. Procurement is the long lead time, not the code, which is why the trigger is deliberately early.
+
+**What this means for "Phase 2 complete":** the returns an actual BillCrafts tenant must file — GSTR-1, GSTR-3B, and the 2B reconciliation that decides their credit — are built and tested. The returns none of them is liable for are not. That is the honest reading, and it is a smaller claim than "Phase 2 done".
+
+#### What remains before a tenant can use any of this
+
+1. **The UI.** Every return and register is API-only. No tenant can see a GSTR-1, and `/gst/*` has no page. This is now the single largest gap and it is pure front-end work.
+2. **The product-form HSN picker.** The API validates codes; the form has no field, so all 46 products stay without one and the HSN summary stays unfilable.
+3. **Deploy.** None of Phase 2 is deployed, even to dev. It is all on `feat/phase2-gst-masters`.
+4. **The 76 undeterminable documents.** They have no place of supply and no GSTIN to derive one from. A return refuses them, correctly. Making them filable needs someone to record where those supplies went — a data task for the tenant, not a code task.
+5. **The 10% and 2% rate lines.** The register flags them and GSTR-1 excludes the document carrying one. Someone must decide whether they are test data to correct.
+6. **ITC eligibility.** Needs a field on the purchase line and a UI to set it before table 4(B) can be anything but zero.
 
 ### Phase 3 — Banking, inventory depth, expenses · ~16–20 weeks
 `Expense` module first — the doc rightly lists it as most important and it is entirely absent. Then Bank Accounts, statement import, reconciliation, cheque and PDC; then warehouses, stock transfers, stock journal, adjustments, batch and expiry, serial tracking, reorder alerts, valuation and ageing. Cost Centres and Budgets attach here as dimensions on `JournalLine` plus a budget table.
