@@ -537,6 +537,43 @@ Phase 2's most repeated lesson was that **this document has been wrong about wha
 
 `Expense` module first — the doc rightly lists it as most important and it is entirely absent. Then Bank Accounts, statement import, reconciliation, cheque and PDC; then warehouses, stock transfers, stock journal, adjustments, batch and expiry, serial tracking, reorder alerts, valuation and ageing. Cost Centres and Budgets attach here as dimensions on `JournalLine` plus a budget table.
 
+#### Workstream 1: expenses — built 12 December 2026
+
+| Task | Status |
+|---|---|
+| Expense chart | **Done** — 22 operating heads, 5 direct and 17 indirect, none reserved so a tenant can regroup them. 4 tests pin the placements most likely to be "tidied" |
+| Catch-up for existing tenants | **Done** — `scripts/reseed-chart-of-accounts.cjs`; applied on dev, 242 ledgers across 11 tenants, second run a no-op |
+| `Expense` model and migration | **Done** — `20261212200000_expenses`, applied on dev. No lines, no stock, header-level GST |
+| Engine support | **Done** — `expenses.ts` (14 tests): `allocateExpense`, `buildExpensePosting`. `DocumentType` gains `EXPENSE`; `RuleTarget` gains `settlement` and `expenseLedger` |
+| API | **Done** — `GET/POST /expenses`, `GET /expenses/heads`, `GET /expenses/:id`, `DELETE /expenses/:id` (reverses, does not delete the entry) |
+| ITC eligibility | **Done for expenses** — the field Phase 2 recorded as missing. Purchase *bills* still have no eligibility flag, so 3B table 4(B) is still incomplete |
+| Expense UI | Not started — API only |
+| Update an expense | Not started — `repostDocument` exists, so it is a small piece, but an edit that moves the ITC flag must reverse and re-post rather than patch |
+
+**The rule the workstream is really about.** Section 17(5) blocks input credit on cars, food, entertainment, membership fees and works contracts. Blocked tax is not a receivable — nobody will refund it — so it is part of what the thing cost. Posting it to Input CGST instead overstates the credit in table 4 of the 3B, which is precisely what the department reconciles against GSTR-2B, *and* understates the expense, which overstates profit and the income tax on it. One mistake, two wrong returns, and a receivable that will never be received.
+
+So **`itcEligible` has no default anywhere** — not the column, not the DTO, not the service. Defaulting to true inflates every claim for a tenant who never considers the question; defaulting to false silently discards real money. The caller must say, and is told why if they do not. The invariant that makes the flag safe to correct later is tested: the total charged is identical either way, so changing it moves which ledger holds the tax and never the amount paid.
+
+**Why the allocation is not a posting rule.** A `PostingRule` is serialisable data by design, and data cannot hold a condition. So the decision happens before the rule, in a pure function that can be tested exhaustively; by the time a document reaches the rule, either the tax is in `tax` or it is already inside `taxableValue`.
+
+**One engine change worth noting for later.** `RuleTarget` gained `expenseLedger`, which resolves to a ledger *code* carried on the document rather than to a slot in the posting map. Every other debit in the engine is a fixed role — sales, purchases, a tax head — that the map names once per tenant. An expense is the opposite: the head is what the person is choosing. A slot per head would mean a posting map that grows every time a tenant adds "Diwali Gifts". `resolveSlot` became `resolveLedger` to allow it, and everything else still goes through the map, so a tenant who has repointed `cash` keeps that — pinned by a test.
+
+**A defect the dev test found that reading the code did not.** The head dropdown offered Purchase Account, Cost of Goods Sold, Purchase Return and Round Off. All four are expenses by nature; none is a thing a person may choose, because they are what the engine writes itself. Rent booked to Purchase Account balances, passes every other check, then overstates purchases, understates gross profit and disagrees with GSTR-2B — while the P&L's bottom line stays correct, so nobody looks. `isReserved` already marked exactly that set. The dropdown and the write path now exclude it **separately**: a filtered list is a convenience and never a control. This is the fourth defect of this shape in two phases — a column or flag that already existed and was not being read.
+
+**Posting is strict for expenses, unlike invoices.** An invoice that fails to post is still an invoice: the customer has it and owes the money, which is why `postDocumentSoftly` exists. An expense is the reverse — the entry is its entire purpose, and an expense that did not post is a row appearing in no statement, reducing no profit, reconciling to nothing, with nobody able to tell. It is refused.
+
+**Place of supply is derived from the two registrations, never read back off the tax charged.** Reading it off the split would make the two agree by construction and so never catch a supplier who charged the wrong head — which is the only reason to record a basis at all. For an inward supply it is the *recipient's* state, ours, the opposite of a sales invoice and the thing most likely to be coded backwards. Where both states are known and contradict the split, the expense is refused and the message names the head it should have been.
+
+Verified on dev: 22 heads with no reserved one among them; six refusals each with a readable reason; **rent at ₹10,000 with ₹1,800 claimable against travel at ₹11,800 with nothing claimable, the same ₹11,800 leaving the bank both times**; trial balance ties at ₹59,960; the P&L lists every head; withdrawing an expense reverses its entry, Salaries nets to zero and the books still balance.
+
+#### Still to come in Phase 3
+
+1. **Expense UI**, and an edit path. An edit that moves the ITC flag must reverse and re-post, not patch.
+2. **ITC eligibility on purchase bills.** Expenses have it now; purchases do not, so 3B table 4(B) is still incomplete.
+3. **`BankAccount`.** `BANK` is one ledger with no account number, IFSC or opening balance, so statement import has nothing to reconcile against. Everything banking sits behind this model.
+4. **Stock documents** that write `batchNumber`, `serialNumber` and `expiryDate` — the columns exist with no writer, and the movement vocabulary already reserves `TRANSFER_IN`, `TRANSFER_OUT` and `ADJUSTMENT`.
+5. **Cost centres and budgets.** Cheaper than the plan assumed: `JournalLine` in the engine **already carries `costCentre`**, added in Phase 1 "so the shape does not change later". Check the Prisma column before planning a migration.
+
 ### Phase 4 — Enterprise and breadth · ~24+ weeks
 Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, follow-ups, statements, WhatsApp and email automation); approval workflows; document management; notification centre; backup and restore; public API. Manufacturing and BOM last — least demand in the current tenant mix, highest cost, and blocked on fractional quantities anyway.
 
