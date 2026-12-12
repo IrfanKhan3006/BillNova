@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import {
   buildGstr1,
+  buildGstr3b,
   plain,
   toPortalJson,
   type Gstr1Document,
@@ -155,6 +156,36 @@ export class Gstr1Service {
        */
       fp: `${String(from.getMonth() + 1).padStart(2, '0')}${from.getFullYear()}`,
     });
+  }
+
+  /**
+   * GSTR-3B for the same period.
+   *
+   * It is built FROM the GSTR-1 rather than from documents again, so the two
+   * returns cannot drift: a mismatch between them is the commonest notice an
+   * Indian SMB receives, and two code paths adding up the same invoices will
+   * eventually disagree about a filter or a cancelled document.
+   *
+   * The credit side comes from purchase bills, which GSTR-1 never sees. No
+   * eligibility judgement is made here -- blocked credits under section 17(5)
+   * are a decision about the purchase, not arithmetic, so until there is a
+   * field recording it every bill's credit is taken as available and the
+   * reversal list is empty. That is visible in the return rather than hidden:
+   * table 4(B) reads zero and a tenant with blocked credits will see it.
+   */
+  async gstr3b(tenantId: string, from: Date, to: Date) {
+    const gstr1 = await this.build(tenantId, from, to);
+
+    const bills = await this.prisma.purchaseInvoice.findMany({
+      where: { tenantId, date: { gte: from, lte: to }, deletedAt: null },
+      select: { id: true, items: { select: LINE_SELECT } },
+    });
+
+    const inwardLines = bills.flatMap((bill) => toLines(bill.id, bill.items));
+
+    return plain(
+      buildGstr3b({ gstr1: gstr1 as never, inwardLines, reversalLines: [] }),
+    );
   }
 
   /** The same return, as the JSON the offline utility validates. */

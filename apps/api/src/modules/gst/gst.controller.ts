@@ -65,6 +65,19 @@ export class GstController {
     return this.gstr1.build(user.tenantId, period.from, period.to);
   }
 
+  @Get('gstr3b')
+  @ApiOperation({
+    summary: 'GSTR-3B for the period, built from the same GSTR-1',
+  })
+  async gstr3bReturn(
+    @CurrentUser() user: { tenantId: string },
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const period = resolvePeriod(from, to);
+    return this.gstr1.gstr3b(user.tenantId, period.from, period.to);
+  }
+
   @Get('gstr1/json')
   @ApiOperation({
     summary: "GSTR-1 as the portal's offline utility expects it",
