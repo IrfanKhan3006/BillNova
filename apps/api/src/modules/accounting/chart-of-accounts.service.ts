@@ -101,24 +101,51 @@ export class ChartOfAccountsService {
         );
       }
 
-      for (const group of placeable) {
-        const created = await tx.ledgerGroup.create({
-          data: {
-            tenantId,
-            code: group.code,
-            name: group.name,
-            nature: group.nature,
-            parentId: group.parent ? groupIdByCode.get(group.parent)! : null,
-            isReserved: Boolean(group.reserved),
-            sortOrder: chart.groups.indexOf(group),
-          },
-          select: { id: true, code: true },
-        });
-        groupIdByCode.set(created.code, created.id);
-        groupsCreated += 1;
-      }
+      // One insert per level of the tree, not one per group. A child needs its
+      // parent's id, so the levels cannot be collapsed -- but the groups
+      // *within* a level are independent, and inserting them one at a time was
+      // what made seeding 40 sequential round trips to Neon. On a pooled
+      // connection from the app server that is 4-8 seconds, which overran
+      // Prisma's 5s transaction timeout and made the first invoice of every
+      // accounting-enabled tenant fail with P2028.
+      const created = await tx.ledgerGroup.createMany({
+        data: placeable.map((g) => ({
+          tenantId,
+          code: g.code,
+          name: g.name,
+          nature: g.nature,
+          parentId: g.parent ? groupIdByCode.get(g.parent)! : null,
+          isReserved: Boolean(g.reserved),
+          sortOrder: chart.groups.indexOf(g),
+        })),
+        // Two requests seeding the same fresh tenant at once would otherwise
+        // collide on the unique (tenantId, code). Skipping the duplicate is
+        // right: whichever request wrote the row, the row is correct, and the
+        // read below picks up the winner's id either way.
+        skipDuplicates: true,
+      });
+      groupsCreated += created.count;
+
+      // Read the ids back rather than trusting createMany, which does not
+      // return them -- and which, with skipDuplicates, may not have written
+      // every row.
+      const placed = await tx.ledgerGroup.findMany({
+        where: { tenantId, code: { in: placeable.map((g) => g.code) } },
+        select: { id: true, code: true },
+      });
+      for (const row of placed) groupIdByCode.set(row.code, row.id);
 
       remaining = remaining.filter((g) => !groupIdByCode.has(g.code));
+
+      // A level that resolved nothing would spin forever. That needs the
+      // database to have refused every row for a reason skipDuplicates hides,
+      // so it is a real fault rather than a retry case.
+      if (placed.length === 0) {
+        throw new BadRequestException(
+          `Chart of accounts groups could not be written for tenant ${tenantId}: ` +
+            placeable.map((g) => g.code).join(', '),
+        );
+      }
     }
 
     const existingLedgers = await tx.ledger.findMany({
@@ -127,32 +154,31 @@ export class ChartOfAccountsService {
     });
     const have = new Set<string>(existingLedgers.map((l: any) => l.code));
 
-    let ledgersCreated = 0;
+    const wanted = chart.ledgers.filter((l) => !have.has(l.code));
 
-    for (const ledger of chart.ledgers) {
-      if (have.has(ledger.code)) continue;
-
-      const groupId = groupIdByCode.get(ledger.group);
-      if (!groupId) {
+    // Every group is resolved before anything is written, so a chart naming a
+    // group that does not exist is refused without half-seeding the ledgers.
+    for (const ledger of wanted) {
+      if (!groupIdByCode.get(ledger.group)) {
         throw new BadRequestException(
           `Ledger ${ledger.code} names group ${ledger.group}, which is not in the chart.`,
         );
       }
-
-      await tx.ledger.create({
-        data: {
-          tenantId,
-          code: ledger.code,
-          name: ledger.name,
-          groupId,
-          nature: ledger.nature,
-          isPartyLedger: Boolean(ledger.isPartyLedger),
-          isReserved: Boolean(ledger.reserved),
-          sortOrder: chart.ledgers.indexOf(ledger),
-        },
-      });
-      ledgersCreated += 1;
     }
+
+    const { count: ledgersCreated } = await tx.ledger.createMany({
+      data: wanted.map((l) => ({
+        tenantId,
+        code: l.code,
+        name: l.name,
+        groupId: groupIdByCode.get(l.group)!,
+        nature: l.nature,
+        isPartyLedger: Boolean(l.isPartyLedger),
+        isReserved: Boolean(l.reserved),
+        sortOrder: chart.ledgers.indexOf(l),
+      })),
+      skipDuplicates: true,
+    });
 
     return { groupsCreated, ledgersCreated };
   }
@@ -171,10 +197,29 @@ export class ChartOfAccountsService {
    * path means a tenant created before Phase 1 shipped gets its chart the
    * first time it bills, with no migration over 17 tenants and no window
    * where a document posts nowhere.
+   *
+   * WHY THE SEED DOES NOT JOIN THE CALLER'S TRANSACTION
+   * The caller is usually mid-way through saving a document, and that
+   * transaction has a 5s budget it has to spend on the document. Seeding 40
+   * rows inside it put the whole save over the limit on a fresh tenant, and
+   * Prisma's P2028 aborts the transaction rather than the statement -- so the
+   * invoice failed even though `postDocumentSoftly` was meant to let a posting
+   * failure pass. Writing the chart on its own connection keeps the document's
+   * budget intact.
+   *
+   * Committing the chart separately is safe, and is in fact what we want. The
+   * chart is tenant master data, not part of the document: it is idempotent,
+   * additive, and valid on its own. If the document then rolls back, the
+   * tenant is left holding a correct empty chart, which is the state the next
+   * attempt wants anyway. The reverse -- rolling the chart back with the
+   * document -- buys nothing and costs the retry.
+   *
+   * The check still runs on the caller's `tx`, so a caller that has just
+   * seeded inside its own transaction is not made to seed twice.
    */
   async ensureSeeded(tenantId: string, tx: any = this.prisma): Promise<void> {
     if (await this.isSeeded(tenantId, tx)) return;
-    await this.seed(tenantId, tx);
+    await this.seed(tenantId, this.prisma);
   }
 
   /** Every ledger, keyed by code, for the posting layer. */
