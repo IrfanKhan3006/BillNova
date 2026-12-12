@@ -451,7 +451,29 @@ describe('the GST split on write', () => {
       [{ name: 'A', qty: 1, price: 10, productId: 'p1' }],
       () => ({ id: 'p1', name: 'A', unit: 'KG' }),
     );
-    expect(fromProduct.items[0].uqc).toBe('KG');
+    // This asserted 'KG' until Phase 2, which pinned the bug rather than the
+    // behaviour: 'KG' is what a shopkeeper types and 'KGS' is the statutory
+    // code the portal's HSN summary requires. Four live products use KG.
+    expect(fromProduct.items[0].uqc).toBe('KGS');
+  });
+
+  it('refuses a unit it cannot map instead of inventing a UQC', () => {
+    // A wrong UQC is filed and mismatches at the buyer's end months later; a
+    // null is refused by the return generator and fixed. Null is the safe
+    // answer, and 'OTH' is never a fallback.
+    const unmapped = computeDocumentTotals(
+      [{ name: 'A', qty: 1, price: 10, productId: 'p1' }],
+      () => ({ id: 'p1', name: 'A', unit: 'bora' }),
+    );
+    expect(unmapped.items[0].uqc).toBeNull();
+  });
+
+  it('normalises a UQC given on the line, not just one from the product', () => {
+    const typed = computeDocumentTotals(
+      [{ name: 'A', qty: 1, price: 10, uqc: 'kg' }],
+      () => null,
+    );
+    expect(typed.items[0].uqc).toBe('KGS');
   });
 });
 

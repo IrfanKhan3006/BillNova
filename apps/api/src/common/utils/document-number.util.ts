@@ -6,6 +6,7 @@ import {
   splitTax,
   type NumberedDocumentType,
   type SupplyType,
+  toUqc,
 } from '@billnova/billing-engine';
 
 import { allocateUnusedFromSeries } from './number-series.util';
@@ -373,7 +374,13 @@ export function computeDocumentTotals(
       igstAmount: Number(heads.igstAmount),
       cessRate: Number(heads.cessRate),
       cessAmount: Number(heads.cessAmount),
-      uqc: item.uqc || product?.uqc || product?.unit || null,
+      // `Product.unit` is what the shopkeeper calls the unit; a GST return
+      // needs the statutory code. This used to pass `unit` straight through,
+      // so every kilogram line carried "KG" where the portal's HSN summary
+      // requires "KGS". `toUqc` returns null for a unit it does not know
+      // rather than guessing: a wrong UQC is filed and mismatches at the
+      // buyer's end, a null is refused by the generator and fixed.
+      uqc: toUqc(item.uqc) ?? toUqc(product?.unit) ?? null,
     });
   }
 
