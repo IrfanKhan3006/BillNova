@@ -14,4 +14,5 @@ export * from './hsn';
 export * from './registers';
 export * from './gstr1';
 export * from './gstr3b';
+export * from './gstr2b';
 export * from './voucher';

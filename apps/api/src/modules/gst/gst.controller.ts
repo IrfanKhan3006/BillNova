@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
@@ -7,6 +7,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Gstr1Service } from './gstr1.service';
+import { ReconciliationService } from './reconciliation.service';
 import { RegistersService } from './registers.service';
 
 /**
@@ -27,6 +28,7 @@ export class GstController {
   constructor(
     private readonly registers: RegistersService,
     private readonly gstr1: Gstr1Service,
+    private readonly reconciliation: ReconciliationService,
   ) {}
 
   @Get('registers/outward')
@@ -76,6 +78,23 @@ export class GstController {
   ) {
     const period = resolvePeriod(from, to);
     return this.gstr1.gstr3b(user.tenantId, period.from, period.to);
+  }
+
+  @Post('gstr2b/reconcile')
+  @ApiOperation({
+    summary: 'Reconcile a GSTR-2B download against the purchase bills',
+  })
+  async reconcile2b(
+    @CurrentUser() user: { tenantId: string },
+    @Body() body: { from?: string; to?: string; data?: unknown },
+  ) {
+    const period = resolvePeriod(body?.from, body?.to);
+    return this.reconciliation.reconcile(
+      user.tenantId,
+      period.from,
+      period.to,
+      body?.data,
+    );
   }
 
   @Get('gstr1/json')

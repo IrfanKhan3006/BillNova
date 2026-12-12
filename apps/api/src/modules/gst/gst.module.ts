@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../database/prisma.module';
 import { GstController } from './gst.controller';
 import { Gstr1Service } from './gstr1.service';
+import { ReconciliationService } from './reconciliation.service';
 import { RegistersService } from './registers.service';
 
 /**
@@ -14,7 +15,7 @@ import { RegistersService } from './registers.service';
 @Module({
   imports: [PrismaModule],
   controllers: [GstController],
-  providers: [RegistersService, Gstr1Service],
-  exports: [RegistersService, Gstr1Service],
+  providers: [RegistersService, Gstr1Service, ReconciliationService],
+  exports: [RegistersService, Gstr1Service, ReconciliationService],
 })
 export class GstModule {}
