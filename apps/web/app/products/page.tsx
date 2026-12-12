@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import SidebarLayout from '../components/SidebarLayout';
 import FeatureGate from '../components/FeatureGate';
 import { api } from '../lib/api';
+import { HSN_SUGGESTIONS } from '../lib/hsnSuggestions';
 import { useAuthStore } from '../store/authStore';
 import {
   Search,
@@ -36,6 +37,7 @@ interface Product {
   purchasePrice: number;
   taxRate: number;
   unit: string;
+  hsnCode?: string | null;
   stock: number;
   category?: Category;
 }
@@ -77,6 +79,7 @@ export default function ProductsPage() {
     purchasePrice: 0,
     taxRate: 0,
     unit: 'PCS',
+    hsnCode: '',
     stock: 0,
   });
 
@@ -165,6 +168,7 @@ export default function ProductsPage() {
       purchasePrice: 0,
       taxRate: 0,
       unit: 'PCS',
+      hsnCode: '',
       stock: 0,
     });
     setIsProductModalOpen(true);
@@ -183,6 +187,7 @@ export default function ProductsPage() {
       purchasePrice: p.purchasePrice,
       taxRate: p.taxRate,
       unit: p.unit || 'PCS',
+      hsnCode: p.hsnCode || '',
       stock: p.stock,
     });
     setIsProductModalOpen(true);
@@ -565,6 +570,40 @@ export default function ProductsPage() {
                       <option value="LTR">LTR</option>
                       <option value="MTR">MTR</option>
                     </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-300">
+                      HSN / SAC Code
+                    </label>
+                    <input
+                      type="text"
+                      list="hsn-suggestions"
+                      value={productForm.hsnCode}
+                      onChange={(e) =>
+                        setProductForm({ ...productForm, hsnCode: e.target.value })
+                      }
+                      className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      placeholder="e.g. 6109 for goods, 998551 for a service"
+                    />
+                    {/*
+                      A datalist rather than a select: the real HSN directory
+                      runs to thousands of codes and changes with every council
+                      meeting, so the list is a starting point and the field
+                      must still accept a code that is not in it. A closed
+                      dropdown would force a wrong pick.
+                    */}
+                    <datalist id="hsn-suggestions">
+                      {HSN_SUGGESTIONS.map((h) => (
+                        <option key={h.code} value={h.code}>
+                          {h.label}
+                        </option>
+                      ))}
+                    </datalist>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      Needed for the HSN summary of a GST return. 4 digits for
+                      goods, 6 for a service (a SAC begins 99).
+                    </p>
                   </div>
 
                   <div>

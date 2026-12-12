@@ -150,7 +150,9 @@ const ALIASES: Readonly<Record<string, string>> = Object.freeze({
   SQFT: 'SQF',
   'SQ FT': 'SQF',
   SQMT: 'SQM',
+  SQMTR: 'SQM',
   'SQ M': 'SQM',
+  'SQ MTR': 'SQM',
   YARD: 'YDS',
   YARDS: 'YDS',
 

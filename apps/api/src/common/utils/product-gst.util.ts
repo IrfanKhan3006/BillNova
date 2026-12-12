@@ -66,15 +66,24 @@ export function resolveProductGst(input: ProductGstInput): ProductGstFields {
   let unit: string | null = null;
   if (rawUnit !== '') {
     // The unit stays as the user wrote it -- it is their vocabulary and it
-    // prints on the invoice. What must be derivable is the statutory UQC, and
-    // a unit nothing maps to is refused here rather than silently producing
-    // lines a return cannot report.
-    if (!toUqc(rawUnit)) {
-      throw new BadRequestException(
-        `"${rawUnit}" is not a unit a GST return recognises. Use PCS, KGS, LTR, MTR, BOX or another standard unit.`,
-      );
-    }
+    // prints on the invoice.
+    //
+    // An unmappable unit WARNS and does not refuse, and that is a correction
+    // of an earlier version of this file that threw. The product form has
+    // always offered SQIN, RFT and RMTR, and no statutory UQC exists for
+    // square inches or for feet-based length -- so throwing would have made
+    // several units the UI itself offers unsaveable, which is a regression
+    // dressed up as validation. Mapping them to the nearest code would be
+    // worse: RFT is feet and MTR is metres, so it would misstate quantity on
+    // a return.
+    //
+    // The refusal still happens, in the right place: the line's UQC comes out
+    // null, the HSN summary flags the row as unfilable, and GSTR-1 reports it
+    // rather than filing a quantity in the wrong unit.
     unit = rawUnit;
+    if (!toUqc(rawUnit) && !warning) {
+      warning = `"${rawUnit}" has no GST unit code, so products in this unit cannot appear in the HSN summary of a return. PCS, KGS, LTR, MTR, BOX and SQFT all have one.`;
+    }
   }
 
   return { hsnCode, unit, warning };
@@ -115,12 +124,11 @@ export function resolveProductGstPatch(
       // schema defaults it to PCS rather than null.
       throw new BadRequestException('A product needs a unit.');
     }
-    if (!toUqc(raw)) {
-      throw new BadRequestException(
-        `"${raw}" is not a unit a GST return recognises. Use PCS, KGS, LTR, MTR, BOX or another standard unit.`,
-      );
-    }
+    // Unmappable units warn rather than refuse; see resolveProductGst.
     patch.unit = raw;
+    if (!toUqc(raw) && !patch.warning) {
+      patch.warning = `"${raw}" has no GST unit code, so products in this unit cannot appear in the HSN summary of a return.`;
+    }
   }
 
   return patch;

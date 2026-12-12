@@ -36,6 +36,7 @@ import {
   Truck,
   Undo2,
   Redo2,
+  Percent,
   Scale,
   BookOpen,
 } from 'lucide-react';
@@ -82,6 +83,13 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
     { name: 'Reports', href: '/reports', icon: BarChart3, featureKey: 'reportsEnabled' as const },
     { name: 'Accounting', href: '/accounting', icon: Scale, featureKey: 'accountingEnabled' as const, tenantAdminOnly: true },
     { name: 'Vouchers', href: '/accounting/vouchers', icon: BookOpen, featureKey: 'accountingEnabled' as const, tenantAdminOnly: true },
+    // GST carries no featureKey on purpose. `accountingEnabled` gates the
+    // statements because a Trial Balance read off an un-reviewed chart of
+    // accounts could mislead; the GST registers have no chart and no
+    // accounting judgement in them -- they are the tenant's own sales grouped
+    // by a rate the tenant entered. Gating them would hide a report that is
+    // useful today behind a review it does not need.
+    { name: 'GST', href: '/gst', icon: Percent, tenantAdminOnly: true },
     { name: 'Team Users', href: '/team', icon: UserPlus, adminOnly: true },
     { name: 'Manage Business', href: '/manage-business', icon: Building2, manageBusinessOnly: true },
     { name: 'Business Settings', href: '/business', icon: Settings },

@@ -68,14 +68,21 @@ describe('resolveProductGst, on the unit', () => {
     expect(resolveProductGst({ unit: 'pcs' }).unit).toBe('pcs');
   });
 
-  it('refuses a unit no UQC can be derived from', () => {
-    // Otherwise the product quietly produces lines a return cannot report.
-    expect(() => resolveProductGst({ unit: 'bora' })).toThrow(
-      BadRequestException,
-    );
-    expect(() => resolveProductGst({ unit: 'katta' })).toThrow(
-      /GST return recognises/,
-    );
+  it('warns about a unit with no UQC, but still saves it', () => {
+    // An earlier version threw here, which would have made SQIN, RFT and RMTR
+    // -- units the product form itself offers -- unsaveable. No statutory UQC
+    // exists for square inches or feet-based length, and mapping them to the
+    // nearest code would misstate quantity on a return. The refusal happens
+    // downstream instead: the line's UQC is null and the HSN summary flags it.
+    const result = resolveProductGst({ unit: 'RFT' });
+    expect(result.unit).toBe('RFT');
+    expect(result.warning).toMatch(/no GST unit code/);
+  });
+
+  it('maps the units the form offers that do have a code', () => {
+    expect(resolveProductGst({ unit: 'SQFT' }).warning).toBeUndefined();
+    expect(resolveProductGst({ unit: 'SQMTR' }).warning).toBeUndefined();
+    expect(resolveProductGst({ unit: 'KG' }).warning).toBeUndefined();
   });
 
   it('allows an absent unit, which defaults to PCS downstream', () => {
@@ -108,8 +115,9 @@ describe('resolveProductGstPatch', () => {
     expect(() => resolveProductGstPatch({ hsnCode: '61' })).toThrow(
       BadRequestException,
     );
-    expect(() => resolveProductGstPatch({ unit: 'bora' })).toThrow(
-      BadRequestException,
+    // The unit no longer throws; it warns. See above.
+    expect(resolveProductGstPatch({ unit: 'bora' }).warning).toMatch(
+      /no GST unit code/,
     );
   });
 });
