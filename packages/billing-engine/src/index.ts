@@ -16,3 +16,4 @@ export * from './gstr1';
 export * from './gstr3b';
 export * from './gstr2b';
 export * from './voucher';
+export * from './expenses';

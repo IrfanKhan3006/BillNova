@@ -90,7 +90,8 @@ export type DocumentType =
   | 'PAYMENT_RECEIVED'
   | 'PAYMENT_MADE'
   | 'CREDIT_NOTE'
-  | 'DEBIT_NOTE';
+  | 'DEBIT_NOTE'
+  | 'EXPENSE';
 
 /** Tally's voucher taxonomy, which Indian users expect to see in a Day Book. */
 export type VoucherType =

@@ -35,6 +35,8 @@ export const DOCUMENT_TYPES = [
   'CONTRA',
   'RECEIPT',
   'PAYMENT',
+  // Phase 3.
+  'EXPENSE',
 ] as const;
 
 export type NumberedDocumentType = (typeof DOCUMENT_TYPES)[number];
@@ -54,6 +56,7 @@ export const DEFAULT_PREFIXES: Record<NumberedDocumentType, string> = {
   CONTRA: 'CV',
   RECEIPT: 'RV',
   PAYMENT: 'PV',
+  EXPENSE: 'EXP',
 };
 
 export interface NumberFormat {

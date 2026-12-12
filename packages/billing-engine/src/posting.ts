@@ -99,6 +99,16 @@ export const DEFAULT_POSTING_MAP: PostingMap = {
 /** Where the money moved, for a receipt or a payment. */
 export type Instrument = 'cash' | 'bank';
 
+/**
+ * How an expense was settled.
+ *
+ * Separate from `Instrument` rather than an extension of it, because a receipt
+ * or a payment cannot be "on credit" -- those documents exist precisely
+ * because money moved. Widening `Instrument` would let a receipt claim a
+ * settlement that cannot happen, and the type would stop saying anything.
+ */
+export type Settlement = 'cash' | 'bank' | 'credit';
+
 /** The per-line GST split, summed to document level. See roadmap F2. */
 export interface TaxBreakup {
   cgst?: MoneyInput;
@@ -146,6 +156,19 @@ export interface PostingDocument {
   instrument?: Instrument;
   /** Optional cost of goods relieved from stock. Posted only when present. */
   cogs?: MoneyInput;
+  /**
+   * The expense head to debit, as a ledger *code*, for an EXPENSE document.
+   *
+   * A code and not a slot, which is the whole point. Every other debit in this
+   * engine is a fixed role -- sales, purchases, a tax head -- so the posting
+   * map can name it once per tenant. An expense is the opposite: the head is
+   * the thing the person is choosing when they record it, out of however many
+   * heads their chart has. A slot per expense head would mean a posting map
+   * that grows every time a tenant adds "Diwali Gifts".
+   */
+  expenseLedgerCode?: string;
+  /** How an EXPENSE was settled: cash, bank, or left payable. */
+  settlement?: Settlement;
   revision?: number;
 }
 
@@ -178,10 +201,16 @@ const AMOUNT_SELECTORS: Record<AmountKey, (d: PostingDocument) => Decimal> = {
 };
 
 /**
- * `'instrument'` is a slot chosen by the document rather than fixed by the
- * rule, so one rule covers a cash receipt and a bank receipt.
+ * Most targets are a fixed slot. Three are chosen by the document instead, so
+ * that one rule covers several shapes of the same transaction:
+ *
+ *   `'instrument'`     cash or bank, so one rule covers both receipts.
+ *   `'settlement'`     cash, bank or payable, so one rule covers an expense
+ *                      paid now and the same expense left owing.
+ *   `'expenseLedger'`  the head the person picked, by ledger code rather than
+ *                      through the map. See `PostingDocument.expenseLedgerCode`.
  */
-export type RuleTarget = PostingSlot | 'instrument';
+export type RuleTarget = PostingSlot | 'instrument' | 'settlement' | 'expenseLedger';
 
 /** One posting instruction: put this amount on this side of this slot. */
 export interface PostingInstruction {
@@ -242,6 +271,51 @@ export const DEFAULT_POSTING_RULES: Record<DocumentType, PostingRule> = {
       { target: 'inputCess', side: 'DEBIT', amount: 'cess' },
       { target: 'roundOff', side: 'DEBIT', amount: 'roundOff' },
       { target: 'creditors', side: 'CREDIT', amount: 'total', withParty: true },
+    ],
+  },
+
+  /**
+   * An expense.
+   *
+   * Debit the head the person chose, debit the input tax they may claim, and
+   * credit wherever the money came from -- or the supplier, if it has not been
+   * paid yet.
+   *
+   * WHAT IS NOT HERE, AND WHY
+   * There is no branch for "credit is blocked, so the tax is part of the
+   * cost". That rule is real and it matters -- under s.17(5) the GST on a car,
+   * on client entertainment or on a works contract is not claimable, and the
+   * correct treatment is to add it to the expense rather than to park it in
+   * Input CGST where it will inflate a 3B claim. But a `PostingRule` is
+   * serialisable JSON by design (a Phase 0 `PostingRule` row is literally this
+   * object), so it cannot hold an "if". The allocation therefore happens before
+   * the rule, in `buildExpensePosting`, which is pure and tested. By the time a
+   * document reaches here the question is already settled: either there is tax
+   * to claim and it is in `tax`, or there never was and it is inside
+   * `taxableValue`.
+   *
+   * VOUCHER TYPE
+   * `JOURNAL` for all three settlements, not `PAYMENT` for the paid ones.
+   * One document type, one voucher type, and the credited ledger already says
+   * which it was -- Cash, Bank or Sundry Creditors -- so a Day Book still reads
+   * correctly. Splitting it would mean two document types for one thing a
+   * person does, and `voucherType` is fixed per rule. Worth revisiting if
+   * users ask for expenses to appear under Payment in the Day Book.
+   */
+  EXPENSE: {
+    voucherType: 'JOURNAL',
+    requires: ['total'],
+    instructions: [
+      { target: 'expenseLedger', side: 'DEBIT', amount: 'taxableValue' },
+      { target: 'inputCgst', side: 'DEBIT', amount: 'cgst' },
+      { target: 'inputSgst', side: 'DEBIT', amount: 'sgst' },
+      { target: 'inputIgst', side: 'DEBIT', amount: 'igst' },
+      { target: 'inputCess', side: 'DEBIT', amount: 'cess' },
+      { target: 'roundOff', side: 'DEBIT', amount: 'roundOff' },
+      // withParty attaches the supplier only when the document carries one,
+      // so a cash expense with no party posts a plain Cash credit and a
+      // payable one ages against the supplier.
+      { target: 'settlement', side: 'CREDIT', amount: 'total', withParty: true },
     ],
   },
 
@@ -378,14 +452,63 @@ export function assertTotalsConsistent(doc: PostingDocument): void {
   }
 }
 
-function resolveSlot(target: RuleTarget, doc: PostingDocument): PostingSlot {
-  if (target !== 'instrument') return target;
-  if (!doc.instrument) {
+/**
+ * Resolves a rule target to the ledger code to post against.
+ *
+ * This returns a ledger code rather than a slot because `'expenseLedger'` has
+ * no slot to return: the code comes off the document. Everything else still
+ * goes through the tenant's posting map exactly as before, so a tenant that
+ * has repointed `cash` or `creditors` keeps that.
+ */
+function resolveLedger(
+  target: RuleTarget,
+  doc: PostingDocument,
+  map: PostingMap,
+): string {
+  if (target === 'expenseLedger') {
+    const code = doc.expenseLedgerCode?.trim();
+    if (!code) {
+      throw new PostingConfigurationError(
+        `${doc.sourceType} ${doc.sourceId} needs an expense ledger code`,
+      );
+    }
+    // Deliberately not checked against the map or the chart here. This
+    // function is pure and has no chart; the service resolves the code to a
+    // real ledger row and fails there, with a message naming the head.
+    return code;
+  }
+
+  if (target === 'settlement') {
+    if (!doc.settlement) {
+      throw new PostingConfigurationError(
+        `${doc.sourceType} ${doc.sourceId} needs a settlement (cash, bank or credit)`,
+      );
+    }
+    const slot: PostingSlot =
+      doc.settlement === 'credit' ? 'creditors' : doc.settlement;
+    return requireLedger(map, slot);
+  }
+
+  if (target === 'instrument') {
+    if (!doc.instrument) {
+      throw new PostingConfigurationError(
+        `${doc.sourceType} ${doc.sourceId} needs an instrument (cash or bank)`,
+      );
+    }
+    return requireLedger(map, doc.instrument);
+  }
+
+  return requireLedger(map, target);
+}
+
+function requireLedger(map: PostingMap, slot: PostingSlot): string {
+  const ledger = map[slot];
+  if (!ledger) {
     throw new PostingConfigurationError(
-      `${doc.sourceType} ${doc.sourceId} needs an instrument (cash or bank)`,
+      `Posting map has no ledger for slot "${slot}"`,
     );
   }
-  return doc.instrument;
+  return ledger;
 }
 
 export interface PostDocumentOptions {
@@ -438,13 +561,7 @@ export function postDocument(
     const skipIfZero = instruction.skipIfZero ?? true;
     if (skipIfZero && amount.isZero()) continue;
 
-    const slot = resolveSlot(instruction.target, doc);
-    const ledger = map[slot];
-    if (!ledger) {
-      throw new PostingConfigurationError(
-        `Posting map has no ledger for slot "${slot}"`,
-      );
-    }
+    const ledger = resolveLedger(instruction.target, doc, map);
 
     built.push(
       line(ledger, instruction.side, amount, {

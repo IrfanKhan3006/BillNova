@@ -90,6 +90,7 @@ model Tenant {
   debitNoteCounter     Int     @default(0)
   challanPrefix        String  @default("DC")
   challanCounter       Int     @default(0)
+  expenseCounter       Int     @default(0)
   dueDays              Int     @default(30)
   invoiceTemplate      String  @default("CLASSIC")
   defaultNotes         String? // Printed at the end of every new bill
@@ -153,6 +154,7 @@ model Tenant {
   debitNotes        DebitNote[]
   challans          DeliveryChallan[]
   warehouses        Warehouse[]
+  expenses          Expense[]
   stockMovements    StockMovement[]
   numberSeries      NumberSeries[]
   fiscalYears       FiscalYear[]
@@ -559,6 +561,7 @@ model Vendor {
   payments         PurchasePayment[]
   purchaseOrders   PurchaseOrder[]
   debitNotes       DebitNote[]
+  expenses         Expense[]
 
   @@map("vendors")
 }
@@ -1647,6 +1650,99 @@ model StockMovement {
 /// `nextNumber` is allocated with a single atomic UPDATE ... RETURNING rather
 /// than the previous read-count-then-write loop, which could hand the same
 /// number to two concurrent requests.
+/// An expense: money spent on running the business rather than on goods to
+/// resell.
+///
+/// WHY IT IS NOT A PURCHASE INVOICE
+/// A purchase buys stock, so it moves inventory, carries HSN codes and line
+/// items, and its cost reaches the P&L only when the goods are sold. An
+/// expense is consumed on the spot -- rent, electricity, a courier -- so it
+/// has no lines, touches no stock, and hits the P&L on its own date. Forcing
+/// one through the other means a Purchase Register that disagrees with GSTR-2B
+/// and a stock report with rent in it.
+///
+/// NO LINE ITEMS, DELIBERATELY
+/// An expense is an amount someone was charged, not a quantity at a rate. The
+/// GST columns are on the header for the same reason. If an expense ever needs
+/// splitting across heads, that is a second Expense row sharing a supplier
+/// invoice number, not a lines table nobody fills in.
+model Expense {
+  id       String @id @default(uuid())
+  tenantId String
+
+  expenseNumber String
+  date          DateTime @default(now())
+
+  /// The head this is debited to, from the tenant's own chart.
+  ///
+  /// A relation and not a stored code: a tenant may rename "Rent" to "Shop
+  /// Rent", and the expense should follow. What it was *posted* to is already
+  /// permanent in the journal line, so nothing is lost by letting this move.
+  ledgerId String
+
+  /// Net of tax, as entered.
+  amount Decimal @db.Decimal(18, 2)
+
+  /// The slab, where one applies. Null for an expense outside GST.
+  taxRate     Decimal? @db.Decimal(5, 2)
+  cgstAmount  Decimal  @default(0) @db.Decimal(18, 2)
+  sgstAmount  Decimal  @default(0) @db.Decimal(18, 2)
+  igstAmount  Decimal  @default(0) @db.Decimal(18, 2)
+  cessAmount  Decimal  @default(0) @db.Decimal(18, 2)
+  totalAmount Decimal  @db.Decimal(18, 2)
+
+  /// Whether the GST on this may be claimed as input credit.
+  ///
+  /// No default, on purpose. Section 17(5) blocks credit on cars, on food and
+  /// entertainment, on works contracts and more, and when it is blocked the
+  /// tax is part of the cost rather than a receivable. Both defaults are
+  /// wrong: defaulting to true inflates every 3B claim for a tenant who never
+  /// thinks about it, and defaulting to false quietly discards real money. The
+  /// caller has to say. This is the field Phase 2 recorded as missing, which
+  /// is why table 4(B) of the 3B still reads zero.
+  itcEligible Boolean
+
+  /// "CASH" | "BANK" | "CREDIT" -- a string, as the other status fields are,
+  /// so a new settlement does not need a migration.
+  settlement      String
+  paymentReference String?
+
+  /// The supplier, where there is one. A tea bill has none and needs none.
+  vendorId String?
+  /// Copied at entry, as documents do elsewhere: what the supplier's GSTIN was
+  /// when this was recorded, which is what a return for that period reports.
+  vendorGstin String?
+  /// The supplier's own invoice number and date. Not decoration: GSTR-2B
+  /// matches on them, so an expense claiming credit without them cannot be
+  /// reconciled.
+  supplierInvoiceNumber String?
+  supplierInvoiceDate   DateTime?
+
+  /// Place of supply, carried for the same reason every other document
+  /// carries it, and with the same basis column so a return can tell
+  /// "inter-state" from "we do not know".
+  placeOfSupply      String?
+  isInterState       Boolean @default(false)
+  placeOfSupplyBasis String  @default("UNKNOWN")
+
+  narration String?
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant Tenant  @relation(fields: [tenantId], references: [id])
+  ledger Ledger  @relation(fields: [ledgerId], references: [id])
+  vendor Vendor? @relation(fields: [vendorId], references: [id])
+
+  @@unique([tenantId, expenseNumber])
+  @@index([tenantId, date])
+  @@index([tenantId, ledgerId])
+  @@index([tenantId, vendorId])
+  @@map("expenses")
+}
+
 model NumberSeries {
   id            String  @id @default(uuid())
   tenantId      String
@@ -1871,6 +1967,7 @@ model Ledger {
   tenant Tenant        @relation(fields: [tenantId], references: [id])
   group  LedgerGroup   @relation(fields: [groupId], references: [id])
   lines  JournalLine[]
+  expenses Expense[]
 
   @@unique([tenantId, code])
   @@index([tenantId, groupId])
