@@ -566,11 +566,42 @@ So **`itcEligible` has no default anywhere** — not the column, not the DTO, no
 
 Verified on dev: 22 heads with no reserved one among them; six refusals each with a readable reason; **rent at ₹10,000 with ₹1,800 claimable against travel at ₹11,800 with nothing claimable, the same ₹11,800 leaving the bank both times**; trial balance ties at ₹59,960; the P&L lists every head; withdrawing an expense reverses its entry, Salaries nets to zero and the books still balance.
 
+#### Workstream 2: input credit on supplier bills — built 14 December 2026
+
+Closes the Phase 2 gap where 3B table 4(B) read zero. `PurchaseInvoice.itcEligible`, defaulting to **true** — unlike the expense flag, which has no default. The difference is real: a purchase bill here creates stock movements, so it is goods bought to resell, where credit is the ordinary case and blocking the exception; an expense is a genuine mix. True is also the only value that describes the rows already in the database, every one of which was posted with its tax debited to input GST.
+
+The allocation is `allocateExpense`, the same engine function the expense module uses, because it is the same rule. A second copy for purchases is how the two would eventually disagree.
+
+**Where the return and the books deliberately disagree, and why that is right.** Table 4(A) reports every rupee of tax suppliers charged, blocked or not, because that is what the portal auto-populates from GSTR-2B and what a mismatch is measured against; the blocked part is then reversed in 4(B)(1), which is the format the portal asks for. Netting it out of 4(A) instead would leave the return disagreeing with 2B by exactly the blocked amount. The **ledger** holds the net — `purchaseInvoiceDoc` never debits input tax for a blocked bill — so Input CGST/SGST/IGST equals 4(C), not 4(A). Two figures for two questions: what was charged, and what is claimable, each tying to the thing it is reconciled against.
+
+Verified on dev: a blocked bill of ₹1,000 + ₹180 IGST leaves Purchase Account at ₹4,680 (carrying the whole ₹1,180), Input IGST unchanged at ₹630, and the 3B reading 4(A) ₹810 · 4(B) ₹180 · 4(C) ₹630 — the net matching the Input IGST balance exactly.
+
+#### Workstream 3: bank accounts — built 14 December 2026
+
+| Task | Status |
+|---|---|
+| `BankAccount` model and migration | **Done** — `20261214110000`, applied on dev |
+| One ledger per account | **Done** — `ledgerId` is UNIQUE, so the one-to-one is a fact of the database and not a convention |
+| API | **Done** — `GET/POST/PATCH/DELETE /banking/accounts`, balances read from the journal |
+| Payment routing to a chosen account | Not started — the `bank` slot still points at the generic BANK ledger |
+| Statement import | Not started |
+| Reconciliation | Not started |
+| Cheque and PDC | Not started |
+| Banking UI | Not started |
+
+**No report had to change**, which was the point of pairing each account with a ledger: the statements already report per ledger, so the accounts simply appear. On dev, "HDFC Current" shows as its own Trial Balance line at ₹50,000 against Capital, and the books tie at ₹86,140. The alternative — one Bank ledger plus a `bankAccountId` on every payment — would have meant teaching every statement to group by that column, and a reconciliation would be reading a dimension rather than a balance.
+
+**No balance is stored on the table.** It would be a second answer to a question the journal already answers, and the two would drift the first time anything was reversed.
+
+**A trap removed before it shipped, and the fifth of its exact shape.** The first version accepted an `openingBalance` and wrote it to `Ledger.openingBalance`. Testing on dev showed the account then reporting zero — because *no statement reads that column*; the Trial Balance, P&L and Balance Sheet are built from journal entries alone. A tenant entering ₹50,000 would have seen 0 with no way to find out why. It is gone rather than patched: an opening balance is a posting, needing a contra and a date that are decisions about the whole chart, and `POST /accounting/opening-balances` already takes it. Verified end to end.
+
+That is now **five defects in three phases of the same shape — a column or flag that already existed and was not being read**: the UQC columns, the place-of-supply basis, the `isReserved` flag on expense heads, `Ledger.openingBalance`, and `seed`'s additive path that nothing ever called. It is worth treating as the house pattern rather than a run of bad luck: *when this codebase has a field, check what reads it before trusting it.*
+
 #### Still to come in Phase 3
 
-1. **Expense UI**, and an edit path. An edit that moves the ITC flag must reverse and re-post, not patch.
-2. **ITC eligibility on purchase bills.** Expenses have it now; purchases do not, so 3B table 4(B) is still incomplete.
-3. **`BankAccount`.** `BANK` is one ledger with no account number, IFSC or opening balance, so statement import has nothing to reconcile against. Everything banking sits behind this model.
+1. ~~**Expense UI**~~ **Done 14 Dec** — `/expenses`, with the input-credit question asked in rupees. An **edit path is still missing**; an edit that moves the ITC flag must reverse and re-post, not patch.
+2. ~~**ITC eligibility on purchase bills.**~~ **Done 14 Dec** — see workstream 2.
+3. **Banking, beyond the master.** The model exists; statement import, reconciliation, cheque/PDC, payment routing and the UI do not.
 4. **Stock documents** that write `batchNumber`, `serialNumber` and `expiryDate` — the columns exist with no writer, and the movement vocabulary already reserves `TRANSFER_IN`, `TRANSFER_OUT` and `ADJUSTMENT`.
 5. **Cost centres and budgets.** Much cheaper than the plan assumed, and worth correcting here: this document said they "attach here as dimensions on `JournalLine` plus a budget table", and the Phase 3 baseline above warned that meant migrating the one table Phase 1 made append-only. **It does not.** `costCentre String?` is already on `JournalLine` in both the engine type and the Prisma model, added in Phase 1 "so the shape does not change later". So the remaining work is a `CostCentre` master, a picker, and grouping in the reports — no migration of `journal_lines` at all.
 
