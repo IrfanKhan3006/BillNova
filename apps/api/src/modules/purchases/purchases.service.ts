@@ -172,6 +172,10 @@ export class PurchasesService {
       discountAmount: directDiscount,
       status,
       autoRestock = true,
+      // Eligible unless the caller says otherwise. See the column comment:
+      // a purchase bill is goods for resale, where credit is the normal case,
+      // which is the opposite of an expense.
+      itcEligible = true,
       amountPaid: initialPaid = 0,
       paymentMethod = 'BANK_TRANSFER',
       paymentReference,
@@ -348,6 +352,7 @@ export class PurchasesService {
           totalAmount,
           amountPaid: parsedInitialPaid,
           amountDue,
+          itcEligible: itcEligible !== false,
           notes: notes?.trim() || null,
 
           placeOfSupply: documentGst.placeOfSupply,

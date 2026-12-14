@@ -1,3 +1,4 @@
+import { allocateExpense } from '@billnova/billing-engine';
 import type { Instrument, PostingDocument } from '@billnova/billing-engine';
 import { toAmount, toNumber } from '@billnova/billing-engine';
 
@@ -79,15 +80,39 @@ export function salesInvoiceDoc(invoice: any): PostingDocument {
   };
 }
 
+/**
+ * A supplier's bill.
+ *
+ * WHEN INPUT CREDIT IS BLOCKED, THE TAX IS COST
+ * `itcEligible` decides which ledger the GST lands in, and the allocation is
+ * the engine's `allocateExpense` rather than anything written here -- the rule
+ * is the same one that applies to an expense, so it is the same function, and
+ * `purchases` plays the part the expense head plays there. Blocked tax is not
+ * a receivable: nobody will refund it, so it belongs in the cost of the goods.
+ *
+ * `itcEligible` is read with `!== false` rather than as a plain boolean. Every
+ * bill written before the column existed has it true by migration default,
+ * which matches what is already in their journal entries -- but a caller
+ * passing a partially-selected row would otherwise get `undefined` and have
+ * its credit silently blocked. Defaulting the *absence* of the field to
+ * eligible keeps this function agreeing with the ledger it has already
+ * written.
+ */
 export function purchaseInvoiceDoc(purchase: any): PostingDocument {
+  const allocation = allocateExpense({
+    taxableValue: purchase.subTotal,
+    tax: taxOf(purchase),
+    itcEligible: purchase.itcEligible !== false,
+  });
+
   return {
     sourceType: 'PURCHASE_INVOICE',
     sourceId: purchase.id,
     number: purchase.purchaseNumber,
     date: purchase.date,
     partyId: purchase.vendorId,
-    taxableValue: purchase.subTotal,
-    tax: taxOf(purchase),
+    taxableValue: allocation.expenseAmount,
+    tax: allocation.claimableTax,
     roundOff: purchase.roundOff ?? 0,
     total: purchase.totalAmount,
     narration: `Purchase ${purchase.billNumber || purchase.purchaseNumber}`,

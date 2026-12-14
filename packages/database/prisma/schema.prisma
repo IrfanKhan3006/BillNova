@@ -612,6 +612,22 @@ model PurchaseInvoice {
   // "EXPORT" | "STATES_DIFFER" | "STATES_MATCH" | "UNKNOWN".
   placeOfSupplyBasis String @default("UNKNOWN")
 
+  /// Whether the GST on this bill may be claimed as input credit.
+  ///
+  /// DEFAULTS TO TRUE, UNLIKE `Expense.itcEligible`, AND THE DIFFERENCE IS REAL
+  /// A purchase invoice in this system creates stock movements: it is goods
+  /// bought to resell. Credit on stock-in-trade is the ordinary case and
+  /// blocked credit is the exception, so true is right for the overwhelming
+  /// majority and right for every row that already exists. An expense is the
+  /// opposite -- rent is claimable, a staff lunch is not, and neither is the
+  /// common case -- which is why that column has no default at all and makes
+  /// the caller say.
+  ///
+  /// When false the tax is not a receivable: it is added to the cost of the
+  /// goods, exactly as it is for an expense, by the same `allocateExpense` in
+  /// the engine.
+  itcEligible Boolean @default(true)
+
   tenant     Tenant                @relation(fields: [tenantId], references: [id])
   vendor     Vendor                @relation(fields: [vendorId], references: [id])
   items      PurchaseInvoiceItem[]

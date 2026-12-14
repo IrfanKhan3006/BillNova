@@ -178,13 +178,32 @@ export class Gstr1Service {
 
     const bills = await this.prisma.purchaseInvoice.findMany({
       where: { tenantId, date: { gte: from, lte: to }, deletedAt: null },
-      select: { id: true, items: { select: LINE_SELECT } },
+      select: { id: true, itcEligible: true, items: { select: LINE_SELECT } },
     });
 
+    // Table 4(A) is every rupee of tax suppliers charged, because that is what
+    // the portal auto-populates from GSTR-2B and what a mismatch is measured
+    // against. Credit blocked by s.17(5) is not left out of it -- it is
+    // declared and then reversed in 4(B)(1), which is the format the portal
+    // actually asks for. Netting it out of 4(A) instead would make the return
+    // disagree with 2B by exactly the blocked amount and invite the notice
+    // this is meant to avoid.
     const inwardLines = bills.flatMap((bill) => toLines(bill.id, bill.items));
 
+    // 4(B)(1): the blocked portion.
+    //
+    // This is also what reconciles the return to the books. The ledger never
+    // debits input tax for a blocked bill -- `purchaseInvoiceDoc` folds that
+    // tax into Purchases, because it is cost and not a receivable -- so the
+    // Input CGST/SGST/IGST balances equal 4(C), the net, and not 4(A). Two
+    // different figures for two different questions: what was charged, and
+    // what is actually claimable.
+    const reversalLines = bills
+      .filter((bill) => bill.itcEligible === false)
+      .flatMap((bill) => toLines(bill.id, bill.items));
+
     return plain(
-      buildGstr3b({ gstr1: gstr1 as never, inwardLines, reversalLines: [] }),
+      buildGstr3b({ gstr1: gstr1 as never, inwardLines, reversalLines }),
     );
   }
 

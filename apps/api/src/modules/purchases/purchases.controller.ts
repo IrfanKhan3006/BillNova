@@ -124,6 +124,18 @@ class CreatePurchaseInvoiceDto {
   @IsBoolean()
   autoRestock?: boolean;
 
+  /**
+   * Whether the GST on this bill can be claimed as input credit.
+   *
+   * Optional here and defaulted to true in the column, unlike an expense's
+   * flag which is mandatory. A purchase bill is goods bought to resell, and
+   * credit on stock-in-trade is the ordinary case; an expense is a genuine
+   * mix, so there the caller must say.
+   */
+  @IsOptional()
+  @IsBoolean()
+  itcEligible?: boolean;
+
   @IsOptional()
   @IsNumber()
   amountPaid?: number;
