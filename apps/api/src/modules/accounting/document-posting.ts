@@ -158,8 +158,30 @@ export function debitNoteDoc(note: any): PostingDocument {
  * unknown method as cash would overstate the cash box, which is the figure a
  * shopkeeper physically counts and would notice being wrong.
  */
-export function instrumentFor(method: string | null | undefined): Instrument {
-  return method === 'CASH' ? 'cash' : 'bank';
+/**
+ * Which ledger the money lands in, from how it was paid.
+ *
+ * CASH is the cash box. A card, a UPI transfer and a bank transfer all settle
+ * into the tenant's account, so they are all `bank`.
+ *
+ * A cheque depends on which way it is going, and this is the one asymmetry
+ * worth knowing about:
+ *
+ *   Inward  -- Cheques-in-Hand. The customer has paid us; the bank has not
+ *              yet agreed. Calling it bank on the day it arrives overstates
+ *              the balance by every cheque that has not cleared, and makes
+ *              the statement disagree for a reason nobody can find.
+ *   Outward -- bank, on the day it is issued. That is the convention Indian
+ *              businesses and their auditors expect, and it is exactly why a
+ *              reconciliation has to tolerate unpresented cheques.
+ */
+export function instrumentFor(
+  method: string | null | undefined,
+  direction: 'INWARD' | 'OUTWARD' = 'INWARD',
+): Instrument {
+  if (method === 'CASH') return 'cash';
+  if (method === 'CHEQUE' && direction === 'INWARD') return 'chequesInHand';
+  return 'bank';
 }
 
 /**
@@ -183,7 +205,7 @@ export function receiptDoc(payment: any, number: string): PostingDocument {
     date: payment.date,
     partyId: payment.customerId,
     settled: payment.amount,
-    instrument: instrumentFor(payment.method),
+    instrument: instrumentFor(payment.method, 'INWARD'),
     ...bankLedgerOf(payment),
     narration: payment.referenceNo
       ? `Receipt ${number} (${payment.referenceNo})`
@@ -199,7 +221,7 @@ export function paymentMadeDoc(payment: any, number: string): PostingDocument {
     date: payment.date,
     partyId: payment.vendorId,
     settled: payment.amount,
-    instrument: instrumentFor(payment.method),
+    instrument: instrumentFor(payment.method, 'OUTWARD'),
     ...bankLedgerOf(payment),
     narration: payment.referenceNo
       ? `Payment ${number} (${payment.referenceNo})`

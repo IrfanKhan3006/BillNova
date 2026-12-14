@@ -85,6 +85,19 @@ export const DEFAULT_LEDGER_GROUPS: readonly LedgerGroup[] = [
     reserved: true,
   },
   {
+    // Its own group rather than a ledger under Cash-in-Hand, because a
+    // cheque in the drawer is not cash: it is a promise that has not been
+    // honoured yet, and roughly one in a hundred bounces. A reader totalling
+    // Cash-in-Hand is asking how much money is physically on the premises,
+    // and a cheque would be the wrong answer to that question. Tally keeps
+    // the same separation for the same reason.
+    code: 'CHEQUES_IN_HAND',
+    name: 'Cheques-in-Hand',
+    nature: 'ASSET',
+    parent: 'CURRENT_ASSETS',
+    reserved: true,
+  },
+  {
     code: 'STOCK_GROUP',
     name: 'Stock-in-Hand',
     nature: 'ASSET',
@@ -314,6 +327,17 @@ export const DEFAULT_LEDGERS: readonly Ledger[] = [
     code: 'BANK',
     name: 'Bank Account',
     group: 'BANK_ACCOUNTS',
+    nature: 'ASSET',
+    reserved: true,
+  },
+  {
+    // Where a cheque sits between being received and being credited. It is
+    // reserved because the cheque lifecycle posts to it and nothing else
+    // should: a user who could post here by hand could leave a balance that
+    // no cheque explains.
+    code: 'CHEQUES_IN_HAND',
+    name: 'Cheques-in-Hand',
+    group: 'CHEQUES_IN_HAND',
     nature: 'ASSET',
     reserved: true,
   },

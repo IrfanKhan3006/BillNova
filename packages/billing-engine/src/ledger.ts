@@ -91,7 +91,9 @@ export type DocumentType =
   | 'PAYMENT_MADE'
   | 'CREDIT_NOTE'
   | 'DEBIT_NOTE'
-  | 'EXPENSE';
+  | 'EXPENSE'
+  | 'CHEQUE_CLEARED'
+  | 'CHEQUE_BOUNCED';
 
 /** Tally's voucher taxonomy, which Indian users expect to see in a Day Book. */
 export type VoucherType =

@@ -62,6 +62,7 @@ export type PostingSlot =
   | 'inputCess'
   | 'cash'
   | 'bank'
+  | 'chequesInHand'
   | 'stock'
   | 'cogs'
   | 'roundOff';
@@ -91,13 +92,19 @@ export const DEFAULT_POSTING_MAP: PostingMap = {
   inputCess: 'INPUT_CESS',
   cash: 'CASH',
   bank: 'BANK',
+  chequesInHand: 'CHEQUES_IN_HAND',
   stock: 'STOCK_IN_HAND',
   cogs: 'COGS',
   roundOff: 'ROUND_OFF',
 };
 
 /** Where the money moved, for a receipt or a payment. */
-export type Instrument = 'cash' | 'bank';
+/**
+ * What the money actually sat in. `chequesInHand` is here because a cheque
+ * received is neither cash nor bank until the bank agrees -- see the
+ * CHEQUE_CLEARED rule below.
+ */
+export type Instrument = 'cash' | 'bank' | 'chequesInHand';
 
 /**
  * How an expense was settled.
@@ -219,7 +226,8 @@ const AMOUNT_SELECTORS: Record<AmountKey, (d: PostingDocument) => Decimal> = {
  * Most targets are a fixed slot. Three are chosen by the document instead, so
  * that one rule covers several shapes of the same transaction:
  *
- *   `'instrument'`     cash or bank, so one rule covers both receipts.
+ *   `'instrument'`     cash, bank or cheques-in-hand, so one rule covers
+ *                      every receipt whatever it was settled with.
  *   `'settlement'`     cash, bank or payable, so one rule covers an expense
  *                      paid now and the same expense left owing.
  *   `'expenseLedger'`  the head the person picked, by ledger code rather than
@@ -351,6 +359,47 @@ export const DEFAULT_POSTING_RULES: Record<DocumentType, PostingRule> = {
     instructions: [
       { target: 'creditors', side: 'DEBIT', amount: 'settled', withParty: true },
       { target: 'instrument', side: 'CREDIT', amount: 'settled' },
+    ],
+  },
+
+  /**
+   * A cheque received has cleared: the money leaves Cheques-in-Hand and
+   * arrives in the bank.
+   *
+   * WHY CLEARING IS A VOUCHER AND NOT AN UPDATE
+   * The money genuinely moved on the clearing date, from one asset to
+   * another, and a business that received a cheque on the 28th and saw it
+   * credited on the 2nd has two different facts in two different months. If
+   * clearing edited the original receipt, the receipt would silently move
+   * into the wrong period and the bank statement would never agree. So this
+   * is its own dated entry, and the original receipt stands untouched.
+   */
+  CHEQUE_CLEARED: {
+    voucherType: 'CONTRA',
+    requires: ['settled'],
+    instructions: [
+      { target: 'bank', side: 'DEBIT', amount: 'settled' },
+      { target: 'chequesInHand', side: 'CREDIT', amount: 'settled' },
+    ],
+  },
+
+  /**
+   * A cheque received has bounced: the money never arrived, and the party
+   * owes it again.
+   *
+   * This reverses the receipt's effect without touching the receipt, by the
+   * same rule the whole ledger runs on -- entries are never edited away. The
+   * debtor goes back up, Cheques-in-Hand comes back down, and the history
+   * shows what actually happened: a payment was received and then failed.
+   * Any bank charge for the bounce is a separate expense, entered as one,
+   * because it is the bank's fee and not part of the customer's debt.
+   */
+  CHEQUE_BOUNCED: {
+    voucherType: 'JOURNAL',
+    requires: ['settled'],
+    instructions: [
+      { target: 'debtors', side: 'DEBIT', amount: 'settled', withParty: true },
+      { target: 'chequesInHand', side: 'CREDIT', amount: 'settled' },
     ],
   },
 
@@ -507,13 +556,19 @@ function resolveLedger(
   if (target === 'instrument') {
     if (!doc.instrument) {
       throw new PostingConfigurationError(
-        `${doc.sourceType} ${doc.sourceId} needs an instrument (cash or bank)`,
+        `${doc.sourceType} ${doc.sourceId} needs an instrument (cash, bank or chequesInHand)`,
       );
     }
     return bankAware(map, doc, doc.instrument);
   }
 
-  return requireLedger(map, target);
+  // A rule that names `bank` outright -- CHEQUE_CLEARED does -- gets the same
+  // treatment as one that reaches it through `instrument`. Without this, the
+  // document could choose its bank account everywhere except in the one rule
+  // whose entire job is to name a bank account, and a cleared cheque would
+  // land in the generic BANK ledger however carefully the account was picked.
+  // `bankAware` is a no-op for every other slot, so nothing else changes.
+  return bankAware(map, doc, target);
 }
 
 /**
@@ -576,7 +631,7 @@ export function postDocument(
 
   if (rule.requiresInstrument && !doc.instrument) {
     throw new PostingConfigurationError(
-      `${doc.sourceType} ${doc.sourceId} needs an instrument (cash or bank)`,
+      `${doc.sourceType} ${doc.sourceId} needs an instrument (cash, bank or chequesInHand)`,
     );
   }
 

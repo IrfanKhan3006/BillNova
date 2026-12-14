@@ -11,13 +11,21 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
+import {
+  IsBoolean,
+  IsDateString,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  IsString,
+} from 'class-validator';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { BankAccountsService } from './bank-accounts.service';
+import { ChequesService } from './cheques.service';
 import { StatementsService } from './statements.service';
 
 const TYPES = ['SAVINGS', 'CURRENT', 'OD', 'CC'];
@@ -30,6 +38,36 @@ class CreateBankAccountDto {
   @IsOptional() @IsString() branch?: string;
   @IsOptional() @IsIn(TYPES) accountType?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+
+const DIRECTIONS = ['INWARD', 'OUTWARD'];
+
+class CreateChequeDto {
+  @IsIn(DIRECTIONS) direction: string;
+  @IsString() chequeNumber: string;
+  /** The date written on the cheque. Future = post-dated = nothing posts. */
+  @IsDateString() instrumentDate: string;
+  @IsNumber() amount: number;
+  @IsOptional() @IsString() drawnOnBank?: string;
+  @IsOptional() @IsString() bankAccountId?: string;
+  @IsOptional() @IsString() customerId?: string;
+  @IsOptional() @IsString() vendorId?: string;
+  @IsOptional() @IsString() invoiceId?: string;
+  @IsOptional() @IsString() purchaseInvoiceId?: string;
+  @IsOptional() @IsString() notes?: string;
+}
+
+class ClearChequeDto {
+  @IsOptional() @IsDateString() clearedOn?: string;
+}
+
+class BounceChequeDto {
+  @IsOptional() @IsString() reason?: string;
+  @IsOptional() @IsDateString() bouncedOn?: string;
+}
+
+class DepositChequeDto {
+  @IsOptional() @IsString() bankAccountId?: string;
 }
 
 class ImportStatementDto {
@@ -73,6 +111,7 @@ export class BankingController {
   constructor(
     private readonly accounts: BankAccountsService,
     private readonly statements: StatementsService,
+    private readonly cheques: ChequesService,
   ) {}
 
   // --- Statements and reconciliation ------------------------------------
@@ -170,6 +209,86 @@ export class BankingController {
   }
 
   // --- Accounts ----------------------------------------------------------
+
+  // ---- Cheques and PDCs -------------------------------------------------
+
+  @Get('cheques')
+  @ApiOperation({
+    summary: 'Cheques on hand, issued and post-dated',
+  })
+  async listCheques(
+    @CurrentUser() user: { tenantId: string },
+    @Query('status') status?: string,
+    @Query('direction') direction?: string,
+    @Query('dueBy') dueBy?: string,
+  ) {
+    return this.cheques.list(user.tenantId, { status, direction, dueBy });
+  }
+
+  @Post('cheques')
+  @ApiOperation({
+    summary: 'Record a cheque. A post-dated one posts nothing until presented',
+  })
+  async createCheque(
+    @CurrentUser() user: { tenantId: string; id?: string },
+    @Body() body: CreateChequeDto,
+  ) {
+    return this.cheques.create(user.tenantId, body, user.id);
+  }
+
+  @Post('cheques/:id/present')
+  @ApiOperation({
+    summary: 'A post-dated cheque has come due: turn it into a payment',
+  })
+  async presentCheque(
+    @CurrentUser() user: { tenantId: string },
+    @Param('id') id: string,
+  ) {
+    return this.cheques.present(user.tenantId, id);
+  }
+
+  @Post('cheques/:id/deposit')
+  @ApiOperation({ summary: 'Handed to the bank. Posts nothing' })
+  async depositCheque(
+    @CurrentUser() user: { tenantId: string },
+    @Param('id') id: string,
+    @Body() body: DepositChequeDto,
+  ) {
+    return this.cheques.deposit(user.tenantId, id, body?.bankAccountId);
+  }
+
+  @Post('cheques/:id/clear')
+  @ApiOperation({
+    summary: "Credited by the bank: moves it to the account, on the bank's date",
+  })
+  async clearCheque(
+    @CurrentUser() user: { tenantId: string },
+    @Param('id') id: string,
+    @Body() body: ClearChequeDto,
+  ) {
+    return this.cheques.clear(user.tenantId, id, body ?? {});
+  }
+
+  @Post('cheques/:id/bounce')
+  @ApiOperation({ summary: 'Returned unpaid: the debt goes back on the party' })
+  async bounceCheque(
+    @CurrentUser() user: { tenantId: string },
+    @Param('id') id: string,
+    @Body() body: BounceChequeDto,
+  ) {
+    return this.cheques.bounce(user.tenantId, id, body ?? {});
+  }
+
+  @Post('cheques/:id/cancel')
+  @ApiOperation({ summary: 'Tear up a post-dated cheque before it posts' })
+  async cancelCheque(
+    @CurrentUser() user: { tenantId: string },
+    @Param('id') id: string,
+  ) {
+    return this.cheques.cancel(user.tenantId, id);
+  }
+
+  // ---- Accounts ---------------------------------------------------------
 
   @Get('accounts')
   @ApiOperation({ summary: 'Bank accounts, with balances read from the journal' })

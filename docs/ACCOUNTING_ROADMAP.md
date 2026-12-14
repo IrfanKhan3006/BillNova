@@ -586,8 +586,51 @@ Verified on dev: a blocked bill of ₹1,000 + ₹180 IGST leaves Purchase Accoun
 | Payment routing to a chosen account | **Done** — `bankAccountId` on `Payment` and `PurchasePayment`; the posting document carries `bankLedgerCode` and `bankAware()` prefers it over the map's generic BANK. A CASH settlement always routes to null, whatever account was passed |
 | Statement import | **Done** — CSV, day-first dates, lakh grouping, Dr/Cr markers, header found below the bank's preamble. Re-importing the same file holds every row instead of duplicating it (`@@unique([bankAccountId, fingerprint])`), and unreadable rows are reported rather than dropped |
 | Reconciliation | **Done** — suggestions scored by amount/date/reference, one entry matchable to one line only, ignore and undo-import. **Importing and matching post nothing**: the journal is untouched by the whole flow, which is the point. The summary compares the book balance to the bank's own printed closing balance, never to a sum of the imported lines — see the note below |
-| Cheque and PDC | Not started — the remaining banking work |
-| Banking UI | Not started — the remaining banking work; accounts, import and reconciliation are API-only so far |
+| Cheque and PDC | **Done** — a cheque has two dates and the system keeps both. An inward cheque posts to Cheques-in-Hand, never to a bank, until the bank credits it; clearing is its own entry on the bank's date; bouncing puts the debt back on the party. **A post-dated cheque posts nothing at all** until it is presented. See the note below |
+| Banking UI | **Done** — `/banking`, three tabs: accounts, reconciliation, cheques and PDCs |
+
+### Cheques: two dates, and the one that is not money yet
+
+A cheque is the only instrument in this system with two dates that differ —
+the date written on it and the date the bank moved the money — and almost
+every cheque-related accounting error comes from collapsing them into one.
+
+So the rules are:
+
+- **An inward cheque is not bank money until the bank says so.** It posts to
+  Cheques-in-Hand, a reserved ledger in its own group under Current Assets.
+  Its own group, not a ledger under Cash-in-Hand, because a reader totalling
+  Cash-in-Hand is asking how much money is physically on the premises, and a
+  cheque is the wrong answer to that question.
+- **Clearing is a dated entry, not an edit.** A cheque received on the 28th
+  and credited on the 2nd is two facts in two months. If clearing edited the
+  receipt, the receipt would silently move period and the statement would
+  never agree. The original receipt is never touched.
+- **An outward cheque credits the bank the day it is issued.** That is the
+  convention Indian businesses and their auditors expect, and it is exactly
+  why reconciliation has to tolerate a difference: an issued cheque the payee
+  has not presented is a correct difference, not an error.
+- **A post-dated cheque posts nothing.** Not a provisional entry, not a
+  memorandum line. It is a promise the bank would refuse to honour today, and
+  posting it would overstate this month's bank balance and profit on the
+  strength of something that has not happened. It is held in PDC status until
+  its date arrives — and `present()` refuses to run early, which is the one
+  thing a PDC register exists to prevent.
+- **A bounce charge is not part of the customer's debt.** It is the bank's
+  fee and goes to Bank Charges as an expense. Netting it into the reversal
+  would quietly inflate what the customer owes by the bank's fee.
+
+Proven on dev against the trial balance: a 25,000 PDC left the total at
+88,410 and appeared nowhere; an 8,000 cheque moved Cheques-in-Hand to 8,000
+with every bank ledger untouched; clearing emptied Cheques-in-Hand and moved
+8,000 into the account; a receipt-then-bounce left Cheques-in-Hand flat and
+the banks untouched. The books tied at every step.
+
+**One real defect this found:** a rule that named the `bank` slot directly —
+which `CHEQUE_CLEARED` is the first to do — did not honour the document's
+chosen bank account, so a cleared cheque would have landed in the generic
+BANK ledger however carefully the account was picked. `resolveLedger` now
+routes plain slot targets through `bankAware` too.
 
 ### The reconciliation difference, and why it is not a sum
 

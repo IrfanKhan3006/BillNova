@@ -516,7 +516,7 @@ describe('the engine refuses bad input', () => {
 
   it('refuses a receipt with no instrument', () => {
     const { instrument, ...noInstrument } = GOLDEN_DOCUMENTS[3];
-    expect(() => postDocument(noInstrument)).toThrow(/cash or bank/);
+    expect(() => postDocument(noInstrument)).toThrow(/needs an instrument/);
   });
 
   it('refuses a posting map with a missing slot', () => {

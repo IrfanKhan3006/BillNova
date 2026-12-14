@@ -25,6 +25,7 @@ import {
   AlertTriangle,
   Clock,
   Wallet,
+  Landmark,
   UserPlus,
   FileText,
   Building2,
@@ -91,6 +92,7 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
     // useful today behind a review it does not need.
     { name: 'GST', href: '/gst', icon: Percent, tenantAdminOnly: true },
     { name: 'Expenses', href: '/expenses', icon: Wallet, tenantAdminOnly: true },
+    { name: 'Banking', href: '/banking', icon: Landmark, tenantAdminOnly: true },
     { name: 'Team Users', href: '/team', icon: UserPlus, adminOnly: true },
     { name: 'Manage Business', href: '/manage-business', icon: Building2, manageBusinessOnly: true },
     { name: 'Business Settings', href: '/business', icon: Settings },
