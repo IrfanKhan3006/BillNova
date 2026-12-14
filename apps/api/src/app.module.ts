@@ -25,6 +25,7 @@ import { PublicDocumentsModule } from './modules/public-documents/public-documen
 import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { MailModule } from './modules/mail/mail.module';
 import { AccountingModule } from './modules/accounting/accounting.module';
+import { BankingModule } from './modules/banking/banking.module';
 import { ExpensesModule } from './modules/expenses/expenses.module';
 import { GstModule } from './modules/gst/gst.module';
 
@@ -59,6 +60,7 @@ import { GstModule } from './modules/gst/gst.module';
     AccountingModule,
     GstModule,
     ExpensesModule,
+    BankingModule,
     AdminModule,
     PlatformModule,
     AppointmentsModule,

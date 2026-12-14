@@ -155,6 +155,7 @@ model Tenant {
   challans          DeliveryChallan[]
   warehouses        Warehouse[]
   expenses          Expense[]
+  bankAccounts      BankAccount[]
   stockMovements    StockMovement[]
   numberSeries      NumberSeries[]
   fiscalYears       FiscalYear[]
@@ -1759,6 +1760,66 @@ model Expense {
   @@map("expenses")
 }
 
+/// A bank account.
+///
+/// WHY EACH ONE OWNS A LEDGER
+/// A business with three bank accounts needs three lines on its Balance Sheet,
+/// not one called "Bank" holding their sum. So a bank account is paired with
+/// its own ledger under Bank Accounts, one to one, enforced by `ledgerId` being
+/// unique. The Trial Balance, the Balance Sheet and the General Ledger then
+/// need no knowledge of bank accounts at all -- they already report per ledger,
+/// and the accounts simply appear.
+///
+/// The alternative, a single Bank ledger plus a bankAccountId column on every
+/// payment, would mean every statement had to learn to group by it, and a
+/// reconciliation would be reading a dimension rather than a balance.
+///
+/// THE POSTING MAP'S `bank` SLOT STILL EXISTS
+/// It points at the generic BANK ledger, and documents that do not name an
+/// account still post there. That is deliberate for now: every payment written
+/// before this model existed credited that ledger, and repointing the slot
+/// would strand their history. Routing a payment to a chosen account is the
+/// next piece of work, not this one.
+model BankAccount {
+  id       String @id @default(uuid())
+  tenantId String
+
+  /// Exactly one ledger per account, under the Bank Accounts group.
+  ledgerId String @unique
+
+  /// What the tenant calls it, e.g. "HDFC Current".
+  name     String
+  bankName String?
+
+  /// The tenant's own account details, kept because a statement import has to
+  /// match a file to an account. Not a third party's data.
+  accountNumber String?
+  ifsc          String?
+  branch        String?
+
+  /// "SAVINGS" | "CURRENT" | "OD" | "CC" -- a string, as the other status
+  /// fields are, so a new type does not need a migration. OD and CC matter:
+  /// they run in credit, so a negative balance on them is normal rather than
+  /// a reconciliation error.
+  accountType String @default("CURRENT")
+
+  /// Where a payment goes when none is named.
+  isDefault Boolean @default(true)
+  isActive  Boolean @default(true)
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  ledger Ledger @relation(fields: [ledgerId], references: [id])
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("bank_accounts")
+}
+
 model NumberSeries {
   id            String  @id @default(uuid())
   tenantId      String
@@ -1984,6 +2045,7 @@ model Ledger {
   group  LedgerGroup   @relation(fields: [groupId], references: [id])
   lines  JournalLine[]
   expenses Expense[]
+  bankAccount BankAccount?
 
   @@unique([tenantId, code])
   @@index([tenantId, groupId])
