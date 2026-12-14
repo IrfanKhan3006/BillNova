@@ -90,6 +90,7 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
     // by a rate the tenant entered. Gating them would hide a report that is
     // useful today behind a review it does not need.
     { name: 'GST', href: '/gst', icon: Percent, tenantAdminOnly: true },
+    { name: 'Expenses', href: '/expenses', icon: Wallet, tenantAdminOnly: true },
     { name: 'Team Users', href: '/team', icon: UserPlus, adminOnly: true },
     { name: 'Manage Business', href: '/manage-business', icon: Building2, manageBusinessOnly: true },
     { name: 'Business Settings', href: '/business', icon: Settings },
