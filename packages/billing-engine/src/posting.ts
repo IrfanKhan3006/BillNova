@@ -169,6 +169,21 @@ export interface PostingDocument {
   expenseLedgerCode?: string;
   /** How an EXPENSE was settled: cash, bank, or left payable. */
   settlement?: Settlement;
+  /**
+   * Which bank account the money moved through, as a ledger *code*.
+   *
+   * Optional, and absent means the generic `bank` slot -- which is what every
+   * payment written before bank accounts existed used, so their history stays
+   * where it was put. When present it replaces the slot, so a receipt into
+   * HDFC debits the HDFC ledger and the Balance Sheet shows that account
+   * rising rather than a single "Bank" line.
+   *
+   * Only consulted where the money actually moved through a bank: an
+   * `instrument` or `settlement` that resolved to cash ignores it, so a caller
+   * that always passes the tenant's default account cannot accidentally book a
+   * cash payment into a bank.
+   */
+  bankLedgerCode?: string;
   revision?: number;
 }
 
@@ -486,7 +501,7 @@ function resolveLedger(
     }
     const slot: PostingSlot =
       doc.settlement === 'credit' ? 'creditors' : doc.settlement;
-    return requireLedger(map, slot);
+    return bankAware(map, doc, slot);
   }
 
   if (target === 'instrument') {
@@ -495,10 +510,30 @@ function resolveLedger(
         `${doc.sourceType} ${doc.sourceId} needs an instrument (cash or bank)`,
       );
     }
-    return requireLedger(map, doc.instrument);
+    return bankAware(map, doc, doc.instrument);
   }
 
   return requireLedger(map, target);
+}
+
+/**
+ * The `bank` slot, redirected to a named account when the document names one.
+ *
+ * Guarded on the slot being `bank` rather than on the code being present: a
+ * caller that passes the tenant's default account on every payment would
+ * otherwise book a cash payment into a bank ledger, and the cash box -- the
+ * figure a shopkeeper physically counts -- would stop matching.
+ */
+function bankAware(
+  map: PostingMap,
+  doc: PostingDocument,
+  slot: PostingSlot,
+): string {
+  if (slot === 'bank') {
+    const code = doc.bankLedgerCode?.trim();
+    if (code) return code;
+  }
+  return requireLedger(map, slot);
 }
 
 function requireLedger(map: PostingMap, slot: PostingSlot): string {

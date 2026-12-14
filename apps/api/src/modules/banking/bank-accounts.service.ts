@@ -270,6 +270,56 @@ export class BankAccountsService {
     return { id: account.id, deleted: true };
   }
 
+  /**
+   * Which bank account a payment moved through, and its ledger code.
+   *
+   * One place, because three write paths need the same answer and three copies
+   * of this rule would eventually be two rules.
+   *
+   * CASH IS ALWAYS NULL, WHATEVER THE CALLER SENT
+   * A form that remembers the tenant's default account will happily send it
+   * with a cash payment. Honouring that would put cash takings into a bank
+   * ledger, and the cash box -- the one figure a shopkeeper physically counts
+   * -- would stop matching. So the method wins over the account, always.
+   *
+   * FALLING BACK TO THE DEFAULT ACCOUNT, BUT NEVER INVENTING ONE
+   * A non-cash payment with no account named uses the tenant's default, which
+   * is what makes existing forms route correctly without being changed. A
+   * tenant with no accounts at all gets null, which posts to the generic Bank
+   * ledger exactly as it did before -- so adopting bank accounts is a choice
+   * rather than something that happens to a tenant mid-quarter.
+   */
+  async resolveForPayment(
+    tenantId: string,
+    method: string | null | undefined,
+    bankAccountId?: string | null,
+  ): Promise<{ bankAccountId: string | null; ledgerCode: string | null }> {
+    if (method === 'CASH') return { bankAccountId: null, ledgerCode: null };
+
+    const account = bankAccountId
+      ? await this.prisma.bankAccount.findFirst({
+          where: { id: bankAccountId, tenantId, deletedAt: null },
+          select: { id: true, isActive: true, name: true, ledger: { select: { code: true } } },
+        })
+      : await this.prisma.bankAccount.findFirst({
+          where: { tenantId, deletedAt: null, isActive: true, isDefault: true },
+          select: { id: true, isActive: true, name: true, ledger: { select: { code: true } } },
+        });
+
+    if (bankAccountId && !account) {
+      throw new NotFoundException('That bank account does not exist.');
+    }
+    if (bankAccountId && account && !account.isActive) {
+      throw new BadRequestException(
+        `${account.name} is switched off, so money cannot be recorded through it.`,
+      );
+    }
+
+    return account
+      ? { bankAccountId: account.id, ledgerCode: account.ledger.code }
+      : { bankAccountId: null, ledgerCode: null };
+  }
+
   /** A ledger code derived from the name, with a suffix if it is taken. */
   private async freeLedgerCode(tenantId: string, name: string) {
     const base =

@@ -224,3 +224,93 @@ describe('expense posting, end to end through the engine', () => {
     ).toBe('PETTY_CASH');
   });
 });
+
+describe('bank account routing', () => {
+  const { postDocument: post, DEFAULT_POSTING_MAP } = require('./posting');
+
+  it('sends a bank payment to the named account, not the generic ledger', () => {
+    const entry = post({
+      sourceType: 'PAYMENT_MADE',
+      sourceId: 'pay-1',
+      number: 'PV-00001',
+      date: new Date('2026-12-14T00:00:00.000Z'),
+      partyId: 'vendor-1',
+      settled: 5000,
+      instrument: 'bank',
+      bankLedgerCode: 'BANK_HDFC_CURRENT',
+    });
+
+    // PAYMENT_MADE credits the instrument -- the money left the account -- and
+    // debits the supplier.
+    expect(
+      entry.lines.find((l: any) => !l.credit.isZero())!.ledger,
+    ).toBe('BANK_HDFC_CURRENT');
+  });
+
+  it('falls back to the generic bank ledger when no account is named', () => {
+    // Every payment written before bank accounts existed has no code, and its
+    // history must stay where it was put.
+    const entry = post({
+      sourceType: 'PAYMENT_MADE',
+      sourceId: 'pay-2',
+      number: 'PV-00002',
+      date: new Date('2026-12-14T00:00:00.000Z'),
+      partyId: 'vendor-1',
+      settled: 5000,
+      instrument: 'bank',
+    });
+
+    expect(
+      entry.lines.find((l: any) => !l.credit.isZero())!.ledger,
+    ).toBe(DEFAULT_POSTING_MAP.bank);
+  });
+
+  it('ignores a bank account on a CASH payment', () => {
+    // The guard that matters: a caller passing the default account on every
+    // payment must not turn a cash payment into a bank one, or the cash box
+    // stops matching what is physically counted.
+    const entry = post({
+      sourceType: 'PAYMENT_MADE',
+      sourceId: 'pay-3',
+      number: 'PV-00003',
+      date: new Date('2026-12-14T00:00:00.000Z'),
+      partyId: 'vendor-1',
+      settled: 500,
+      instrument: 'cash',
+      bankLedgerCode: 'BANK_HDFC_CURRENT',
+    });
+
+    expect(
+      entry.lines.find((l: any) => !l.credit.isZero())!.ledger,
+    ).toBe(DEFAULT_POSTING_MAP.cash);
+  });
+
+  it('routes an expense settled from a named bank account', () => {
+    const entry = post(
+      buildExpensePosting({
+        ...base,
+        settlement: 'bank',
+        expenseLedgerCode: 'RENT',
+        taxableValue: 1000,
+        itcEligible: true,
+      }),
+    );
+    expect(
+      entry.lines.find((l: any) => !l.credit.isZero())!.ledger,
+    ).toBe('BANK');
+
+    const routed = post({
+      ...buildExpensePosting({
+        ...base,
+        settlement: 'bank',
+        expenseLedgerCode: 'RENT',
+        taxableValue: 1000,
+        itcEligible: true,
+      }),
+      bankLedgerCode: 'BANK_ICICI_OD',
+    });
+    expect(
+      routed.lines.find((l: any) => !l.credit.isZero())!.ledger,
+    ).toBe('BANK_ICICI_OD');
+  });
+});

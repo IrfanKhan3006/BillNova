@@ -12,6 +12,7 @@ import {
 
 import { PrismaService } from '../../database/prisma.service';
 import { PostingService } from '../accounting/posting.service';
+import { BankAccountsService } from '../banking/bank-accounts.service';
 import {
   paymentVoucherNumber,
   receiptDoc,
@@ -27,6 +28,7 @@ export class PaymentsService {
     private invoicesService: InvoicesService,
     private fiscalYears: FiscalYearService,
     private posting: PostingService,
+    private bankAccounts: BankAccountsService,
   ) {}
 
   async list(tenantId: string, customerId?: string) {
@@ -54,8 +56,16 @@ export class PaymentsService {
   }
 
   async create(tenantId: string, data: any) {
-    const { customerId, invoiceId, amount, date, method, referenceNo, notes } =
-      data;
+    const {
+      customerId,
+      invoiceId,
+      amount,
+      date,
+      method,
+      referenceNo,
+      notes,
+      bankAccountId,
+    } = data;
 
     if (amount <= 0) {
       throw new BadRequestException('The payment amount must be greater than 0.');
@@ -68,6 +78,15 @@ export class PaymentsService {
       date ? new Date(date) : new Date(),
       'payment',
     );
+
+    // Which account the money landed in. Resolved before the transaction: it
+    // is a read, and it can refuse, and neither belongs inside a write.
+    const bank = await this.bankAccounts.resolveForPayment(
+      tenantId,
+      method || 'CASH',
+      bankAccountId,
+    );
+    const resolvedBankAccountId = bank.bankAccountId;
 
     // Verify customer
     const customer = await this.prisma.customer.findFirst({
@@ -145,6 +164,13 @@ export class PaymentsService {
           method: method || 'CASH',
           referenceNo: referenceNo || null,
           notes: notes || null,
+          bankAccountId: resolvedBankAccountId,
+        },
+        // The account's ledger code comes back with the row so the posting
+        // document can name it. Included rather than looked up again because
+        // the posting happens in this same transaction, a few lines down.
+        include: {
+          bankAccount: { select: { ledger: { select: { code: true } } } },
         },
       });
 

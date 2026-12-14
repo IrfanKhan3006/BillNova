@@ -156,6 +156,7 @@ model Tenant {
   warehouses        Warehouse[]
   expenses          Expense[]
   bankAccounts      BankAccount[]
+  statementLines    BankStatementLine[]
   stockMovements    StockMovement[]
   numberSeries      NumberSeries[]
   fiscalYears       FiscalYear[]
@@ -515,6 +516,14 @@ model Payment {
   date        DateTime      @default(now())
   method      PaymentMethod @default(CASH)
   referenceNo String?
+  /// Which bank account the money moved through.
+  ///
+  /// Optional, and null means the generic Bank ledger -- which is where every
+  /// payment made before bank accounts existed was posted, so their history
+  /// stays put. Ignored when the method is CASH: the cash box is a figure
+  /// someone physically counts, and a caller that always sends the default
+  /// account must not be able to move a cash payment into a bank.
+  bankAccountId String?
   notes       String?
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
@@ -523,6 +532,7 @@ model Payment {
   tenant   Tenant   @relation(fields: [tenantId], references: [id])
   customer Customer @relation(fields: [customerId], references: [id])
   invoice  Invoice? @relation(fields: [invoiceId], references: [id])
+  bankAccount BankAccount? @relation(fields: [bankAccountId], references: [id])
 
   @@map("payments")
 }
@@ -684,6 +694,14 @@ model PurchasePayment {
   date              DateTime      @default(now())
   method            PaymentMethod @default(BANK_TRANSFER)
   referenceNo       String?
+  /// Which bank account the money moved through.
+  ///
+  /// Optional, and null means the generic Bank ledger -- which is where every
+  /// payment made before bank accounts existed was posted, so their history
+  /// stays put. Ignored when the method is CASH: the cash box is a figure
+  /// someone physically counts, and a caller that always sends the default
+  /// account must not be able to move a cash payment into a bank.
+  bankAccountId String?
   notes             String?
 
   createdAt DateTime  @default(now())
@@ -693,6 +711,7 @@ model PurchasePayment {
   tenant          Tenant           @relation(fields: [tenantId], references: [id])
   vendor          Vendor           @relation(fields: [vendorId], references: [id])
   purchaseInvoice PurchaseInvoice? @relation(fields: [purchaseInvoiceId], references: [id])
+  bankAccount BankAccount? @relation(fields: [bankAccountId], references: [id])
 
   @@map("purchase_payments")
 }
@@ -1812,12 +1831,88 @@ model BankAccount {
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
-  tenant Tenant @relation(fields: [tenantId], references: [id])
-  ledger Ledger @relation(fields: [ledgerId], references: [id])
+  tenant           Tenant            @relation(fields: [tenantId], references: [id])
+  ledger           Ledger            @relation(fields: [ledgerId], references: [id])
+  payments         Payment[]
+  purchasePayments PurchasePayment[]
+  statementLines   BankStatementLine[]
 
   @@unique([tenantId, name])
   @@index([tenantId])
   @@map("bank_accounts")
+}
+
+/// One line of a bank statement, as imported.
+///
+/// NOT A VOUCHER, AND NEVER POSTED AUTOMATICALLY
+/// A statement line is the bank's account of what happened. It is evidence,
+/// not an instruction. Importing one writes nothing to the journal: the person
+/// matches it to an entry the books already have, or decides deliberately to
+/// create one. A file that posts itself is how a ledger fills with entries
+/// nobody chose and a Trial Balance stops meaning anything.
+///
+/// THE SIGN IS OURS, NOT THE BANK'S
+/// `amount` is signed from the account holder's point of view -- positive is
+/// money in. A statement's "Debit" column is the bank debiting us, which is
+/// money out, and reading those columns straight across is the single most
+/// common way a reconciliation ends up at exactly twice the real difference.
+/// The conversion happens once, in `parseStatementCsv`, so nothing downstream
+/// has to remember it.
+model BankStatementLine {
+  id            String @id @default(uuid())
+  tenantId      String
+  bankAccountId String
+
+  date        DateTime
+  description String
+  reference   String?
+
+  /// Signed, our point of view: positive is money in. Never zero.
+  amount Decimal @db.Decimal(18, 2)
+
+  /// The closing balance the statement showed, where it gave one. Kept for
+  /// display only -- it is deliberately not part of `fingerprint`, because the
+  /// same transaction carries a different balance in two exports if anything
+  /// was back-dated.
+  balance Decimal? @db.Decimal(18, 2)
+
+  /// The line exactly as it arrived, so a disputed row can be shown as the
+  /// bank wrote it rather than as we understood it.
+  raw String
+
+  /// Identity of the transaction, for refusing a re-import. Unique per
+  /// account: statements are routinely re-downloaded over an overlapping
+  /// period, and an import that cannot recognise a row it already has doubles
+  /// every transaction in the overlap -- while the balance still looks
+  /// plausible, being a sum of real numbers.
+  fingerprint String
+
+  /// "UNMATCHED" | "MATCHED" | "IGNORED" -- a string, as the other status
+  /// fields are. IGNORED is for bank charges and interest the tenant has
+  /// decided not to book, which otherwise sit unmatched forever and train
+  /// people to stop looking at the list.
+  status String @default("UNMATCHED")
+
+  /// The journal entry this line was matched to, where it was matched. Not a
+  /// relation to a single line: one statement row can answer a whole entry,
+  /// and the entry is the thing a person recognises.
+  matchedEntryId String?
+  matchedAt      DateTime?
+  matchedById    String?
+
+  /// Which import this arrived in, so one can be undone without guessing.
+  importBatchId String
+
+  createdAt DateTime @default(now())
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id])
+  bankAccount BankAccount @relation(fields: [bankAccountId], references: [id])
+
+  @@unique([bankAccountId, fingerprint])
+  @@index([tenantId, bankAccountId, date])
+  @@index([tenantId, status])
+  @@index([importBatchId])
+  @@map("bank_statement_lines")
 }
 
 model NumberSeries {

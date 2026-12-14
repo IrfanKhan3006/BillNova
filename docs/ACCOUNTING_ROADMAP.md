@@ -583,11 +583,28 @@ Verified on dev: a blocked bill of ₹1,000 + ₹180 IGST leaves Purchase Accoun
 | `BankAccount` model and migration | **Done** — `20261214110000`, applied on dev |
 | One ledger per account | **Done** — `ledgerId` is UNIQUE, so the one-to-one is a fact of the database and not a convention |
 | API | **Done** — `GET/POST/PATCH/DELETE /banking/accounts`, balances read from the journal |
-| Payment routing to a chosen account | Not started — the `bank` slot still points at the generic BANK ledger |
-| Statement import | Not started |
-| Reconciliation | Not started |
-| Cheque and PDC | Not started |
-| Banking UI | Not started |
+| Payment routing to a chosen account | **Done** — `bankAccountId` on `Payment` and `PurchasePayment`; the posting document carries `bankLedgerCode` and `bankAware()` prefers it over the map's generic BANK. A CASH settlement always routes to null, whatever account was passed |
+| Statement import | **Done** — CSV, day-first dates, lakh grouping, Dr/Cr markers, header found below the bank's preamble. Re-importing the same file holds every row instead of duplicating it (`@@unique([bankAccountId, fingerprint])`), and unreadable rows are reported rather than dropped |
+| Reconciliation | **Done** — suggestions scored by amount/date/reference, one entry matchable to one line only, ignore and undo-import. **Importing and matching post nothing**: the journal is untouched by the whole flow, which is the point. The summary compares the book balance to the bank's own printed closing balance, never to a sum of the imported lines — see the note below |
+| Cheque and PDC | Not started — the remaining banking work |
+| Banking UI | Not started — the remaining banking work; accounts, import and reconciliation are API-only so far |
+
+### The reconciliation difference, and why it is not a sum
+
+The first version of the summary added up the imported lines and called that the
+statement balance. On dev it reported a difference of 55,000 between a book
+balance of 51,000 and a statement sum of -4,000 — not because anything was
+wrong, but because the books held an opening balance the imported period did
+not. A sum of imported lines is only a balance if every line the account ever
+had was imported.
+
+It now compares against the closing balance the bank itself printed, which is
+comparable to a book balance by construction, and reports `comparable: false`
+with a reason when no imported line carried one, rather than inventing a figure.
+On the same dev data the difference became 5,023.60 — exactly the unmatched
+5,000 plus the ignored 23.60. A reconciliation difference that is fully
+explained by its own unmatched list is the result to aim for; a difference of
+55,000 is an afternoon wasted.
 
 **No report had to change**, which was the point of pairing each account with a ledger: the statements already report per ledger, so the accounts simply appear. On dev, "HDFC Current" shows as its own Trial Balance line at ₹50,000 against Capital, and the books tie at ₹86,140. The alternative — one Bank ledger plus a `bankAccountId` on every payment — would have meant teaching every statement to group by that column, and a reconciliation would be reading a dimension rather than a balance.
 

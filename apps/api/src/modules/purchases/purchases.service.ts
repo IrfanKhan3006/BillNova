@@ -30,6 +30,7 @@ import {
   purchaseInvoiceDoc,
 } from '../accounting/document-posting';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
+import { BankAccountsService } from '../banking/bank-accounts.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
 
@@ -73,6 +74,7 @@ export class PurchasesService {
     private subscriptionService: SubscriptionService,
     private stock: StockService,
     private fiscalYears: FiscalYearService,
+    private bankAccounts: BankAccountsService,
     private posting: PostingService,
   ) {}
 
@@ -179,7 +181,16 @@ export class PurchasesService {
       amountPaid: initialPaid = 0,
       paymentMethod = 'BANK_TRANSFER',
       paymentReference,
+      bankAccountId,
     } = data;
+
+    // The account an initial payment leaves from. Resolved up front: it reads
+    // and it can refuse, and the transaction below should do neither.
+    const initialBank = await this.bankAccounts.resolveForPayment(
+      tenantId,
+      paymentMethod,
+      bankAccountId,
+    );
 
     if (!items || items.length === 0) {
       throw new BadRequestException(
@@ -424,6 +435,10 @@ export class PurchasesService {
             method: paymentMethod,
             referenceNo: paymentReference?.trim() || null,
             notes: 'Initial payment upon purchase creation',
+            bankAccountId: initialBank.bankAccountId,
+          },
+          include: {
+            bankAccount: { select: { ledger: { select: { code: true } } } },
           },
         });
 
@@ -634,12 +649,21 @@ export class PurchasesService {
       method,
       referenceNo,
       notes,
+      bankAccountId,
     } = data;
 
     const parsedAmount = Number(amount);
     if (!parsedAmount || parsedAmount <= 0) {
       throw new BadRequestException('Payment amount must be greater than 0.');
     }
+
+    // Which account the money left. A read that can refuse, so it happens
+    // before the transaction rather than inside it.
+    const paymentBank = await this.bankAccounts.resolveForPayment(
+      tenantId,
+      method || 'BANK_TRANSFER',
+      bankAccountId,
+    );
 
     // A supplier payment moves money, so a closed period refuses it too.
     await this.fiscalYears.assertPeriodOpen(
@@ -707,6 +731,10 @@ export class PurchasesService {
           method: method || 'BANK_TRANSFER',
           referenceNo: referenceNo?.trim() || null,
           notes: notes?.trim() || null,
+          bankAccountId: paymentBank.bankAccountId,
+        },
+        include: {
+          bankAccount: { select: { ledger: { select: { code: true } } } },
         },
       });
 

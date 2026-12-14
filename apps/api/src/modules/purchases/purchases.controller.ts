@@ -147,6 +147,17 @@ class CreatePurchaseInvoiceDto {
   @IsOptional()
   @IsString()
   paymentReference?: string;
+
+  /**
+   * Which bank account the money moved through.
+   *
+   * Optional. Omitted, a non-cash payment uses the tenant's default account,
+   * and a tenant with no accounts posts to the generic Bank ledger exactly as
+   * before. Ignored entirely when the method is CASH.
+   */
+  @IsOptional()
+  @IsString()
+  bankAccountId?: string;
 }
 
 class CreateVendorDto {
@@ -258,6 +269,17 @@ class RecordPurchasePaymentDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  /**
+   * Which bank account the money moved through.
+   *
+   * Optional. Omitted, a non-cash payment uses the tenant's default account,
+   * and a tenant with no accounts posts to the generic Bank ledger exactly as
+   * before. Ignored entirely when the method is CASH.
+   */
+  @IsOptional()
+  @IsString()
+  bankAccountId?: string;
 }
 
 @ApiTags('Purchases')

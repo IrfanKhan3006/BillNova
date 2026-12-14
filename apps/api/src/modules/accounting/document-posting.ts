@@ -162,6 +162,19 @@ export function instrumentFor(method: string | null | undefined): Instrument {
   return method === 'CASH' ? 'cash' : 'bank';
 }
 
+/**
+ * The bank ledger a payment moved through, where one was named.
+ *
+ * Reads the account's *ledger code*, because that is what the engine resolves
+ * against and what stays correct if the tenant renames the account. Absent
+ * means the generic Bank ledger; the engine ignores it entirely for a cash
+ * payment, so passing a default account on every payment is safe.
+ */
+function bankLedgerOf(payment: any): { bankLedgerCode?: string } {
+  const code = payment?.bankAccount?.ledger?.code;
+  return code ? { bankLedgerCode: code } : {};
+}
+
 export function receiptDoc(payment: any, number: string): PostingDocument {
   return {
     sourceType: 'PAYMENT_RECEIVED',
@@ -171,6 +184,7 @@ export function receiptDoc(payment: any, number: string): PostingDocument {
     partyId: payment.customerId,
     settled: payment.amount,
     instrument: instrumentFor(payment.method),
+    ...bankLedgerOf(payment),
     narration: payment.referenceNo
       ? `Receipt ${number} (${payment.referenceNo})`
       : `Receipt ${number}`,
@@ -186,6 +200,7 @@ export function paymentMadeDoc(payment: any, number: string): PostingDocument {
     partyId: payment.vendorId,
     settled: payment.amount,
     instrument: instrumentFor(payment.method),
+    ...bankLedgerOf(payment),
     narration: payment.referenceNo
       ? `Payment ${number} (${payment.referenceNo})`
       : `Payment ${number}`,
