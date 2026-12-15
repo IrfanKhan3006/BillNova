@@ -589,7 +589,7 @@ Verified on dev: a blocked bill of ₹1,000 + ₹180 IGST leaves Purchase Accoun
 | Cheque and PDC | **Done** — a cheque has two dates and the system keeps both. An inward cheque posts to Cheques-in-Hand, never to a bank, until the bank credits it; clearing is its own entry on the bank's date; bouncing puts the debt back on the party. **A post-dated cheque posts nothing at all** until it is presented. See the note below |
 | Banking UI | **Done** — `/banking`, three tabs: accounts, reconciliation, cheques and PDCs |
 
-### Stock: the three things dev caught
+### Stock: the four things dev caught
 
 **A transfer must not revalue stock.** The first version used the rate typed
 on the transfer line for both legs, and moving 30 units between two of our own
@@ -620,6 +620,14 @@ below their ledger — tour packages and service charges, sold but never
 received. "Opening −1" would assert the business began owing a unit it never
 had, in the one table that is never corrected. They are reported for a human
 to decide: mark them services, or record the missing purchases.
+
+**A sale with no warehouse on the line was written unlocated.** Selling 10
+units of a batch held in Main Godown produced a *third* row for that batch at
+no location holding −10. The batch total stayed right and the per-warehouse
+figures did not, so a picking list would have shown stock in a godown that no
+longer had it. Movements now fall back to the tenant's default warehouse; a
+tenant with no warehouses still records null, which is the single-location
+business this feature is optional for.
 
 **This is the sixth time** a column or capability existed and nothing used it:
 the UQC columns, the place-of-supply basis, `isReserved`, `Ledger.openingBalance`,

@@ -118,6 +118,32 @@ export class StockService {
     const movedAt = date ? new Date(date) : new Date();
     const written: any[] = [];
 
+    // WHY A MOVEMENT FALLS BACK TO THE DEFAULT WAREHOUSE
+    //
+    // A sale whose line names no warehouse used to be written unlocated, and
+    // dev showed what that costs: selling 10 units of a batch held in Main
+    // Godown produced a *third* row for that batch at no location, holding
+    // -10. The batch total stayed right, the per-warehouse figures did not,
+    // and a picking list would have shown stock in a godown that no longer
+    // had it.
+    //
+    // Resolved once per call rather than per line. A tenant with no
+    // warehouses at all still gets null, which is correct -- that is the
+    // single-location business the warehouse feature is optional for.
+    const fallbackWarehouseId = lines.some((l) => !l.warehouseId)
+      ? (
+          await tx.warehouse.findFirst({
+            where: {
+              tenantId,
+              deletedAt: null,
+              isActive: true,
+              isDefault: true,
+            },
+            select: { id: true },
+          })
+        )?.id ?? null
+      : null;
+
     for (const line of lines) {
       const productId = line.productId ? String(line.productId) : '';
       const product = productId ? products.get(productId) : undefined;
@@ -133,7 +159,7 @@ export class StockService {
         data: {
           tenantId,
           productId: product.id,
-          warehouseId: line.warehouseId ?? null,
+          warehouseId: line.warehouseId ?? fallbackWarehouseId,
           quantity,
           // The rate is a value, never a sign: a negative price would make a
           // negative valuation out of an ordinary outward movement.

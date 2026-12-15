@@ -55,6 +55,9 @@ interface Product {
   unit: string;
   stock: number;
   hsnCode?: string;
+  /** 'NONE' | 'BATCH' | 'SERIAL' -- decides what a line must carry. */
+  trackingMode?: string;
+  tracksExpiry?: boolean;
 }
 
 interface InvoiceItemInput {
@@ -64,6 +67,14 @@ interface InvoiceItemInput {
   price: number | string;
   taxRate: number | string;
   hsnCode?: string;
+
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Asked for only when the chosen product is tracked. The API refuses a
+  // batch-tracked line with no batch -- the lot can never be recovered
+  // afterwards -- so the form has to be able to supply one.
+  batchNumber?: string;
+  serialNumber?: string;
+  expiryDate?: string;
 
   // Custom size calculation fields
   useSizeCalc?: boolean;
@@ -779,6 +790,11 @@ export default function BillingPage() {
             taxRate: parseFloat(item.taxRate as string) || 0,
             hsnCode: item.hsnCode || undefined,
             discountRate: summary.discountRate,
+            batchNumber: item.batchNumber || undefined,
+            serialNumber: item.serialNumber || undefined,
+            expiryDate: item.expiryDate
+              ? new Date(item.expiryDate).toISOString()
+              : undefined,
           })),
           notes,
           date,
@@ -857,6 +873,11 @@ export default function BillingPage() {
           taxRate: parseFloat(item.taxRate as string) || 0,
           hsnCode: item.hsnCode || undefined,
           discountRate: summary.discountRate,
+          batchNumber: item.batchNumber || undefined,
+          serialNumber: item.serialNumber || undefined,
+          expiryDate: item.expiryDate
+            ? new Date(item.expiryDate).toISOString()
+            : undefined,
         })),
         date,
         notes,
@@ -2529,6 +2550,87 @@ export default function BillingPage() {
                         </div>
                       </div>
                     )}
+
+                    {/* ── Batch / serial / expiry ───────────────────────────
+                        Shown only when the chosen product is actually
+                        tracked. The API refuses a batch-tracked line with no
+                        batch, because the lot cannot be recovered afterwards
+                        -- so this panel is what makes that refusal fair. */}
+                    {(() => {
+                      const prod = products.find((p) => p.id === item.productId);
+                      const mode = (prod?.trackingMode || 'NONE').toUpperCase();
+                      const wantsExpiry = Boolean(prod?.tracksExpiry);
+                      if (mode === 'NONE' && !wantsExpiry) return null;
+
+                      return (
+                        <div className="mt-2.5 grid gap-3 sm:grid-cols-12 items-end bg-zinc-950/40 border border-zinc-850 rounded-xl p-3.5 shadow-inner">
+                          <div className="sm:col-span-12 -mb-1 flex items-center justify-between border-b border-zinc-850 pb-2">
+                            <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                              Batch &amp; expiry — required for this product
+                            </span>
+                            <span className="text-[9px] text-zinc-500 uppercase tracking-wider font-semibold">
+                              {mode === 'SERIAL' ? 'Serial tracked' : mode === 'BATCH' ? 'Batch tracked' : 'Expiry tracked'}
+                            </span>
+                          </div>
+
+                          {mode === 'BATCH' && (
+                            <div className="sm:col-span-4">
+                              <label className="block text-[9px] font-bold text-zinc-400 uppercase tracking-wider">
+                                Batch number
+                              </label>
+                              <input
+                                type="text"
+                                value={item.batchNumber || ''}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'batchNumber', e.target.value)
+                                }
+                                className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+                                placeholder="As printed on the pack"
+                              />
+                            </div>
+                          )}
+
+                          {mode === 'SERIAL' && (
+                            <div className="sm:col-span-4">
+                              <label className="block text-[9px] font-bold text-zinc-400 uppercase tracking-wider">
+                                Serial number
+                              </label>
+                              <input
+                                type="text"
+                                value={item.serialNumber || ''}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'serialNumber', e.target.value)
+                                }
+                                className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+                                placeholder="One unit per line"
+                              />
+                            </div>
+                          )}
+
+                          {wantsExpiry && (
+                            <div className="sm:col-span-4">
+                              <label className="block text-[9px] font-bold text-zinc-400 uppercase tracking-wider">
+                                Expires on
+                              </label>
+                              <input
+                                type="date"
+                                value={item.expiryDate || ''}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'expiryDate', e.target.value)
+                                }
+                                className="mt-1 block w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                          )}
+
+                          <div className="sm:col-span-4 text-[9px] text-zinc-500 leading-snug">
+                            {mode === 'SERIAL'
+                              ? 'A serial number identifies one unit, so this line must be for a quantity of 1.'
+                              : 'Recorded against the stock movement, so this sale can be traced to its lot later.'}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))}
 
