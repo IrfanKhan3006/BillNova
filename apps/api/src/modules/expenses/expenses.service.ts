@@ -9,6 +9,7 @@ import {
   type Settlement,
 } from '@billnova/billing-engine';
 
+import { CostCentresService } from '../cost-centres/cost-centres.service';
 import { PrismaService } from '../../database/prisma.service';
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { PostingService } from '../accounting/posting.service';
@@ -56,6 +57,8 @@ export interface CreateExpenseInput {
   supplierInvoiceDate?: string;
   paymentReference?: string;
   narration?: string;
+  /** A cost centre's code. Validated against the list, never stored raw. */
+  costCentre?: string;
 }
 
 @Injectable()
@@ -65,9 +68,28 @@ export class ExpensesService {
     private fiscalYears: FiscalYearService,
     private posting: PostingService,
     private chart: ChartOfAccountsService,
+    private costCentres: CostCentresService,
   ) {}
 
-  async create(tenantId: string, userId: string | null, dto: CreateExpenseInput) {
+  /**
+   * Everything that makes an expense valid, in one place.
+   *
+   * WHY THIS IS SHARED RATHER THAN DUPLICATED
+   *
+   * An edit has to apply exactly the rules a create applies. If the two drift,
+   * the way to get a forbidden expense into the books is to save a legal one
+   * and then edit it -- and the rules here are not cosmetic: they are the ITC
+   * question, the GSTIN and supplier-invoice requirements for a credit claim,
+   * and the cross-check between the two parties' states and the tax split.
+   * Any of those bypassed on the edit path is a wrong GSTR-3B that nobody
+   * would find until the department reconciled it.
+   *
+   * So there is one definition of a valid expense, and both paths call it.
+   */
+  private async resolveExpense(
+    tenantId: string,
+    dto: CreateExpenseInput,
+  ) {
     const amount = Number(dto.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new BadRequestException(
@@ -200,6 +222,39 @@ export class ExpensesService {
       );
     }
 
+    // Refused here rather than stored raw: an unvalidated code is how this
+    // column spent three phases as free text that no report could group.
+    const costCentre = await this.costCentres.resolveCode(
+      tenantId,
+      dto.costCentre,
+    );
+
+    return {
+      amount,
+      tax,
+      settlement,
+      date,
+      ledger,
+      vendor,
+      allocation,
+      gst,
+      costCentre,
+    };
+  }
+
+  async create(tenantId: string, userId: string | null, dto: CreateExpenseInput) {
+    const {
+      amount,
+      tax,
+      settlement,
+      date,
+      ledger,
+      vendor,
+      allocation,
+      gst,
+      costCentre,
+    } = await this.resolveExpense(tenantId, dto);
+
     return this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.findUnique({
         where: { id: tenantId },
@@ -250,6 +305,7 @@ export class ExpensesService {
           isInterState: gst.isInterState,
           placeOfSupplyBasis: gst.basis,
           ...(dto.narration ? { narration: dto.narration.trim() } : {}),
+          ...(costCentre ? { costCentre } : {}),
           createdById: userId,
         },
         include: { ledger: { select: { code: true, name: true } }, vendor: true },
@@ -276,6 +332,7 @@ export class ExpensesService {
           settlement: settlement.toLowerCase() as Settlement,
           ...(vendor ? { partyId: vendor.id } : {}),
           ...(expense.narration ? { narration: expense.narration } : {}),
+          ...(costCentre ? { costCentre } : {}),
         }),
       });
 
@@ -474,6 +531,134 @@ export class ExpensesService {
    * withdrawn. Deleting the entry would make a past Trial Balance that someone
    * has already printed stop reproducing.
    */
+  /**
+   * Edit an expense.
+   *
+   * WHY THIS REVERSES AND RE-POSTS RATHER THAN PATCHING THE ENTRY
+   *
+   * The journal is append-only. An expense that was posted at 11,800 and is
+   * corrected to 10,000 did two things: it stated 11,800, and then it stated
+   * 10,000. Both happened, and a Day Book that shows only the second is a Day
+   * Book that cannot explain why last week's Trial Balance printed a figure
+   * that no longer exists anywhere. Editing the lines in place would also
+   * silently move figures inside a period that may already have been
+   * reported.
+   *
+   * So the old entry is reversed, the reversal is dated to the *new* date,
+   * and a fresh revision is posted. `repostDocument` does all three inside
+   * one transaction, and short-circuits when nothing the ledger cares about
+   * changed -- editing a narration does not put a reversal and an identical
+   * re-posting into the Day Book.
+   *
+   * BOTH PERIODS ARE CHECKED, NOT JUST THE NEW ONE
+   *
+   * Moving an expense out of a closed period is still changing a closed
+   * period's figures, even though the new date is open. So the old date must
+   * be open too, and the error says which of the two is the problem -- a
+   * refusal naming neither is a refusal a user cannot act on.
+   */
+  async update(
+    tenantId: string,
+    id: string,
+    userId: string | null,
+    dto: CreateExpenseInput,
+  ) {
+    const existing = await this.get(tenantId, id);
+
+    await this.fiscalYears.assertPeriodOpen(
+      tenantId,
+      existing.date,
+      'the expense being edited',
+    );
+
+    const {
+      amount,
+      tax,
+      settlement,
+      date,
+      ledger,
+      vendor,
+      allocation,
+      gst,
+      costCentre,
+    } = await this.resolveExpense(tenantId, dto);
+
+    return this.prisma.$transaction(async (tx) => {
+      const expense = await tx.expense.update({
+        where: { id: existing.id },
+        data: {
+          date,
+          ledgerId: ledger.id,
+          amount,
+          ...(dto.taxRate !== undefined && dto.taxRate !== null
+            ? { taxRate: Number(dto.taxRate) }
+            : {}),
+          cgstAmount: tax.cgst,
+          sgstAmount: tax.sgst,
+          igstAmount: tax.igst,
+          cessAmount: tax.cess,
+          totalAmount: Number(allocation.total.toFixed(2)),
+          itcEligible: dto.itcEligible,
+          settlement,
+          // Written as null rather than left alone when absent: an edit that
+          // clears the supplier's invoice number has to clear it, or the row
+          // keeps a value the user has deliberately removed.
+          paymentReference: dto.paymentReference?.trim() || null,
+          vendorId: vendor?.id ?? null,
+          vendorGstin: vendor?.gstin ?? null,
+          supplierInvoiceNumber: dto.supplierInvoiceNumber?.trim() || null,
+          supplierInvoiceDate: dto.supplierInvoiceDate
+            ? new Date(dto.supplierInvoiceDate)
+            : null,
+          placeOfSupply: gst.placeOfSupply,
+          isInterState: gst.isInterState,
+          placeOfSupplyBasis: gst.basis,
+          narration: dto.narration?.trim() || null,
+          costCentre,
+        },
+        include: {
+          ledger: { select: { code: true, name: true } },
+          vendor: true,
+        },
+      });
+
+      const result = await this.posting.repostDocument(tx, {
+        tenantId,
+        createdById: userId,
+        doc: buildExpensePosting({
+          sourceId: expense.id,
+          // The expense number never changes on an edit. It is the same
+          // document, and a new number would put a second expense in the
+          // register that nobody raised.
+          number: expense.expenseNumber,
+          date: expense.date,
+          expenseLedgerCode: ledger.code,
+          taxableValue: amount,
+          tax,
+          itcEligible: dto.itcEligible,
+          settlement: settlement.toLowerCase() as Settlement,
+          ...(vendor ? { partyId: vendor.id } : {}),
+          ...(expense.narration ? { narration: expense.narration } : {}),
+          ...(costCentre ? { costCentre } : {}),
+        }),
+      });
+
+      return {
+        ...expense,
+        /**
+         * Said back to the caller, because "saved" and "saved and the books
+         * were corrected" are different events and the second deserves to be
+         * visible.
+         */
+        ledgerEffect: result.unchanged
+          ? 'Nothing the accounts care about changed, so the books were left alone.'
+          : 'The original entry was reversed and a new one posted. Both stay ' +
+            'in the Day Book, which is what makes the correction auditable.',
+        revision: result.revision,
+      };
+    });
+  }
+
   async remove(tenantId: string, id: string, userId: string | null) {
     const expense = await this.get(tenantId, id);
     await this.fiscalYears.assertPeriodOpen(tenantId, expense.date, 'expense');

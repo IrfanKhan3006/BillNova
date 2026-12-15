@@ -62,6 +62,12 @@ export interface ExpenseInput {
   partyId?: string;
   narration?: string;
   revision?: number;
+  /**
+   * Which part of the business the cost belongs to, as a cost centre's code.
+   * Passed through to every line of the posting -- see `PostingDocument` for
+   * why every line and not just the expense line.
+   */
+  costCentre?: string;
 }
 
 export interface ExpenseAllocation {
@@ -168,6 +174,7 @@ export function buildExpensePosting(input: ExpenseInput): PostingDocument {
     total: allocation.total,
     ...(input.partyId ? { partyId: input.partyId } : {}),
     ...(input.narration ? { narration: input.narration } : {}),
+    ...(input.costCentre ? { costCentre: input.costCentre } : {}),
     ...(input.revision !== undefined ? { revision: input.revision } : {}),
   };
 }

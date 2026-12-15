@@ -168,6 +168,8 @@ model Tenant {
   postingMapEntries PostingMapEntry[]
   chequeInstruments ChequeInstrument[]
   stockDocuments    StockDocument[]
+  costCentres       CostCentre[]
+  budgets           Budget[]
 
   @@map("tenants")
 }
@@ -1890,6 +1892,11 @@ model Expense {
   @@index([tenantId, ledgerId])
   @@index([tenantId, vendorId])
   @@map("expenses")
+
+  /// Which part of the business this cost belongs to, as a `CostCentre.code`.
+  /// Validated against the list on the way in -- see CostCentresService --
+  /// and stamped onto every journal line of the posting.
+  costCentre String?
 }
 
 /// A bank account.
@@ -2255,6 +2262,7 @@ model Ledger {
   lines       JournalLine[]
   expenses    Expense[]
   bankAccount BankAccount?
+  budgets     Budget[]
 
   @@unique([tenantId, code])
   @@index([tenantId, groupId])
@@ -2645,4 +2653,102 @@ model StockDocumentItem {
 
   @@index([stockDocumentId])
   @@map("stock_document_items")
+}
+
+/// A cost centre: the part of the business a cost or a revenue belongs to.
+///
+/// WHY AN ENTITY AND NOT THE FREE TEXT THAT WAS ALREADY THERE
+///
+/// `JournalLine.costCentre` has been a nullable string since Phase 0, written
+/// only by manual vouchers, with nothing validating it. Free text is how a
+/// dimension dies: "Marketing", "marketing", "Mktg" and "Marketing " are four
+/// cost centres to a GROUP BY and one cost centre to the person who typed
+/// them, so the report that is supposed to show where the money went shows
+/// four partial answers and no total. By the time anyone notices, a year of
+/// entries carry spellings nobody can safely merge.
+///
+/// So the string stays -- it is on every line already and nothing would be
+/// gained by migrating it to an id -- but it is now only ever written from a
+/// centre's `code`, which is unique per tenant and validated on the way in.
+/// The column is a denormalised code, deliberately: a report grouping by it
+/// needs no join, and a centre that is renamed keeps its code and so keeps
+/// its history.
+model CostCentre {
+  id       String @id @default(uuid())
+  tenantId String
+
+  /// What goes into `JournalLine.costCentre`. Upper-cased on write, so
+  /// "mktg" and "MKTG" cannot become two centres.
+  code String
+  name String
+
+  /// A centre can sit under another: "North" and "South" under "Sales". One
+  /// level or ten, the report rolls up by walking this.
+  parentId String?
+
+  /// What it is for, in the owner's words. Worth having: six months later
+  /// nobody remembers whether "OPS2" was the second van or the second shift.
+  description String?
+
+  isActive Boolean @default(true)
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant   Tenant       @relation(fields: [tenantId], references: [id])
+  parent   CostCentre?  @relation("CostCentreTree", fields: [parentId], references: [id])
+  children CostCentre[] @relation("CostCentreTree")
+  budgets  Budget[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("cost_centres")
+}
+
+/// What a ledger or a cost centre is expected to spend in a period.
+///
+/// WHY A BUDGET IS NOT A COLUMN ON EITHER OF THEM
+///
+/// A budget is per period. "Rent: 50,000" is meaningless without "per month,
+/// from April 2026", and a business revises next quarter's figure without
+/// touching this quarter's. Putting the number on the ledger would allow one
+/// budget ever, and revising it would destroy the comparison that made it
+/// worth setting.
+///
+/// A budget deliberately posts nothing and constrains nothing. It is a
+/// statement of intent, compared against the ledger in a report. A system that
+/// refused an expense for breaching a budget would be a system people work
+/// around by posting the overspend somewhere else, which costs the ledger its
+/// accuracy to protect a number that was always a guess.
+model Budget {
+  id       String @id @default(uuid())
+  tenantId String
+
+  /// The head this budget is for. One of the two is set, not both: a budget
+  /// is either "what Rent should cost" or "what Marketing should cost", and
+  /// one that tried to be both would be double-counted by any roll-up.
+  ledgerId     String?
+  costCentreId String?
+
+  /// The period it covers, inclusive. Any length: a month, a quarter, a year.
+  periodStart DateTime
+  periodEnd   DateTime
+
+  amount Decimal @db.Decimal(18, 2)
+
+  notes String?
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id])
+  ledger     Ledger?     @relation(fields: [ledgerId], references: [id])
+  costCentre CostCentre? @relation(fields: [costCentreId], references: [id])
+
+  @@index([tenantId, periodStart, periodEnd])
+  @@map("budgets")
 }

@@ -46,8 +46,16 @@ interface Expense {
   settlement: string;
   narration?: string | null;
   supplierInvoiceNumber?: string | null;
+  costCentre?: string | null;
   ledger: { code: string; name: string };
   vendor?: { id: string; name: string; gstin?: string | null } | null;
+}
+
+interface CostCentre {
+  id: string;
+  code: string;
+  name: string;
+  isActive: boolean;
 }
 
 interface Vendor {
@@ -70,6 +78,27 @@ const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/**
+ * Which slab an existing expense was saved at.
+ *
+ * The row stores amounts, not a rate, so the rate has to be read back out of
+ * them to reopen the form showing what was entered. Derived rather than
+ * stored because the amounts are the truth: a stored rate that disagreed with
+ * them would be a second answer to the same question.
+ */
+function inferRate(e: Expense) {
+  const netAmount = num(e.amount);
+  const tax =
+    num(e.cgstAmount) + num(e.sgstAmount) + num(e.igstAmount) + num(e.cessAmount);
+  if (netAmount <= 0 || tax <= 0) return 0;
+  const pct = (tax / netAmount) * 100;
+  // Snapped to the nearest slab: 17.999% from rounded paise is 18%.
+  return (
+    RATES.find((r) => Math.abs(r - pct) < 0.51) ??
+    Math.round(pct * 100) / 100
+  );
+}
+
 function monthBounds() {
   const now = new Date();
   const from = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -89,6 +118,10 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [centres, setCentres] = useState<CostCentre[]>([]);
+  /** The expense being corrected. Null means the form is recording a new one. */
+  const [editing, setEditing] = useState<Expense | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -115,6 +148,13 @@ export default function ExpensesPage() {
       .get('/purchases/vendors')
       .then((v: any) => setVendors(Array.isArray(v) ? v : v?.vendors ?? []))
       .catch(() => setVendors([]));
+    // Fed from the API rather than typed, because the API refuses a code it
+    // does not know -- a free-text box here would produce refusals the user
+    // could not have avoided.
+    api
+      .get('/cost-centres')
+      .then((c: any) => setCentres(Array.isArray(c) ? c : c?.centres ?? []))
+      .catch(() => setCentres([]));
   }, []);
 
   const totals = useMemo(() => {
@@ -171,13 +211,15 @@ export default function ExpensesPage() {
     downloadCsv(
       `expenses-${from}-to-${to}.csv`,
       [
-        'Number', 'Date', 'Head', 'Supplier', 'Supplier bill', 'Net',
+        'Number', 'Date', 'Head', 'Cost centre', 'Supplier', 'Supplier bill',
+        'Net',
         'CGST', 'SGST', 'IGST', 'Cess', 'Total', 'Credit claimed', 'Settled',
       ],
       rows.map((r) => [
         r.expenseNumber,
         formatDate(r.date),
         r.ledger?.name ?? '',
+        r.costCentre ?? '',
         r.vendor?.name ?? '',
         r.supplierInvoiceNumber ?? '',
         num(r.amount),
@@ -204,7 +246,10 @@ export default function ExpensesPage() {
             </p>
           </div>
           <button
-            onClick={() => setShowForm((s) => !s)}
+            onClick={() => {
+              setEditing(null);
+              setShowForm((s) => !s);
+            }}
             className="px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-gray-800"
           >
             {showForm ? 'Close' : 'Record an expense'}
@@ -213,13 +258,32 @@ export default function ExpensesPage() {
 
         {showForm && (
           <ExpenseForm
+            // Keyed on the expense so switching which one is being corrected
+            // rebuilds the form's state instead of keeping the last one's.
+            key={editing?.id ?? 'new'}
             heads={heads}
             vendors={vendors}
-            onSaved={() => {
+            centres={centres}
+            editing={editing}
+            onSaved={(message) => {
               setShowForm(false);
+              setEditing(null);
+              setNotice(message ?? null);
               load();
             }}
           />
+        )}
+
+        {notice && (
+          <div className="mb-4 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700 flex items-start justify-between gap-4">
+            <span>{notice}</span>
+            <button
+              onClick={() => setNotice(null)}
+              className="text-xs text-gray-500 hover:underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
         )}
 
         <div className="flex flex-wrap items-end gap-3 mb-4">
@@ -289,6 +353,7 @@ export default function ExpensesPage() {
                   <Th>Number</Th>
                   <Th>Date</Th>
                   <Th>Head</Th>
+                  <Th>Cost centre</Th>
                   <Th>Supplier</Th>
                   <Th right>Net</Th>
                   <Th right>GST</Th>
@@ -310,6 +375,7 @@ export default function ExpensesPage() {
                       <Td mono>{r.expenseNumber}</Td>
                       <Td>{formatDate(r.date)}</Td>
                       <Td>{r.ledger?.name}</Td>
+                      <Td mono>{r.costCentre ?? '—'}</Td>
                       <Td>{r.vendor?.name ?? '—'}</Td>
                       <Td right>{formatAmount(num(r.amount))}</Td>
                       <Td right>{gst ? formatAmount(gst) : '—'}</Td>
@@ -325,12 +391,25 @@ export default function ExpensesPage() {
                       </Td>
                       <Td>{r.settlement}</Td>
                       <Td>
-                        <button
-                          onClick={() => remove(r)}
-                          className="text-xs text-red-600 hover:underline"
-                        >
-                          Withdraw
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            onClick={() => {
+                              setNotice(null);
+                              setEditing(r);
+                              setShowForm(true);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="text-xs text-gray-700 hover:underline"
+                          >
+                            Correct
+                          </button>
+                          <button
+                            onClick={() => remove(r)}
+                            className="text-xs text-red-600 hover:underline"
+                          >
+                            Withdraw
+                          </button>
+                        </div>
                       </Td>
                     </tr>
                   );
@@ -347,22 +426,40 @@ export default function ExpensesPage() {
 function ExpenseForm({
   heads,
   vendors,
+  centres,
+  editing,
   onSaved,
 }: {
   heads: Head[];
   vendors: Vendor[];
-  onSaved: () => void;
+  centres: CostCentre[];
+  /** The expense being corrected, or null when recording a new one. */
+  editing?: Expense | null;
+  onSaved: (message?: string) => void;
 }) {
-  const [ledgerCode, setLedgerCode] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [amount, setAmount] = useState('');
-  const [taxRate, setTaxRate] = useState(0);
-  const [interState, setInterState] = useState(false);
-  const [itcEligible, setItcEligible] = useState<boolean | null>(null);
-  const [settlement, setSettlement] = useState('BANK');
-  const [vendorId, setVendorId] = useState('');
-  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState('');
-  const [narration, setNarration] = useState('');
+  const [ledgerCode, setLedgerCode] = useState(editing?.ledger.code ?? '');
+  const [date, setDate] = useState(
+    (editing?.date ?? new Date().toISOString()).slice(0, 10),
+  );
+  const [amount, setAmount] = useState(
+    editing ? String(num(editing.amount)) : '',
+  );
+  const [taxRate, setTaxRate] = useState(
+    editing ? inferRate(editing) : 0,
+  );
+  const [interState, setInterState] = useState(
+    editing ? num(editing.igstAmount) > 0 : false,
+  );
+  const [itcEligible, setItcEligible] = useState<boolean | null>(
+    editing ? editing.itcEligible : null,
+  );
+  const [settlement, setSettlement] = useState(editing?.settlement ?? 'BANK');
+  const [vendorId, setVendorId] = useState(editing?.vendor?.id ?? '');
+  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState(
+    editing?.supplierInvoiceNumber ?? '',
+  );
+  const [costCentre, setCostCentre] = useState(editing?.costCentre ?? '');
+  const [narration, setNarration] = useState(editing?.narration ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -394,7 +491,7 @@ function ExpenseForm({
 
     setSaving(true);
     try {
-      await api.post('/expenses', {
+      const body = {
         ledgerCode,
         date,
         amount: net,
@@ -411,8 +508,25 @@ function ExpenseForm({
           ? { supplierInvoiceNumber }
           : {}),
         ...(narration ? { narration } : {}),
-      });
-      onSaved();
+        // Sent even when blank on an edit, so clearing it clears it. On a
+        // create a blank is simply absent.
+        ...(editing ? { costCentre: costCentre || undefined } : costCentre ? { costCentre } : {}),
+      };
+
+      if (editing) {
+        const saved: any = await api.patch(`/expenses/${editing.id}`, body);
+        // The API says whether the entry was reversed and re-posted or left
+        // alone. That is the part of a correction the user cannot see from
+        // the register, so it is passed up rather than swallowed.
+        onSaved(
+          saved?.ledgerEffect
+            ? `${editing.expenseNumber}: ${saved.ledgerEffect}`
+            : `${editing.expenseNumber} was corrected.`,
+        );
+      } else {
+        await api.post('/expenses', body);
+        onSaved();
+      }
     } catch (e: any) {
       setError(e?.message || 'Could not save that expense.');
     } finally {
@@ -533,6 +647,26 @@ function ExpenseForm({
           </>
         )}
 
+        {centres.length > 0 && (
+          <Field label="Cost centre">
+            <select
+              value={costCentre}
+              onChange={(e) => setCostCentre(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+            >
+              <option value="">Not allocated</option>
+              {centres
+                .filter((c) => c.isActive || c.code === costCentre)
+                .map((c) => (
+                  <option key={c.id} value={c.code}>
+                    {c.name} ({c.code})
+                    {c.isActive ? '' : ' · retired'}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
+
         <Field label="Note">
           <input
             value={narration}
@@ -575,6 +709,15 @@ function ExpenseForm({
         </div>
       )}
 
+      {editing && (
+        <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          Correcting {editing.expenseNumber}. The original journal entry is
+          reversed and a new one posted — both stay in the books, so a Trial
+          Balance printed before today still reproduces. If nothing the
+          accounts care about changed, nothing is posted at all.
+        </p>
+      )}
+
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
           {error}
@@ -593,7 +736,11 @@ function ExpenseForm({
           disabled={saving}
           className="px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
         >
-          {saving ? 'Saving…' : 'Record expense'}
+          {saving
+            ? 'Saving…'
+            : editing
+              ? 'Correct expense'
+              : 'Record expense'}
         </button>
       </div>
     </form>

@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -67,6 +68,15 @@ class CreateExpenseDto {
   @IsOptional() @IsString() supplierInvoiceDate?: string;
   @IsOptional() @IsString() paymentReference?: string;
   @IsOptional() @IsString() narration?: string;
+
+  /**
+   * Which part of the business this cost belongs to, as a cost centre's code.
+   * Optional: most businesses never use one. An unknown code is refused
+   * rather than stored, which is what keeps the dimension usable.
+   */
+  @IsOptional()
+  @IsString()
+  costCentre?: string;
 }
 
 /**
@@ -120,6 +130,24 @@ export class ExpensesController {
   ) {
     return this.expenses.create(
       user.tenantId,
+      user.id ?? user.userId ?? null,
+      dto,
+    );
+  }
+
+  @Patch(':id')
+  @ApiOperation({
+    summary:
+      'Correct an expense. Reverses the original entry and posts a new one',
+  })
+  async update(
+    @CurrentUser() user: { tenantId: string; id?: string; userId?: string },
+    @Param('id') id: string,
+    @Body() dto: CreateExpenseDto,
+  ) {
+    return this.expenses.update(
+      user.tenantId,
+      id,
       user.id ?? user.userId ?? null,
       dto,
     );

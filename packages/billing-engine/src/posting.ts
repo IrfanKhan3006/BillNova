@@ -149,6 +149,21 @@ export interface PostingDocument {
   date: Date;
   /** Customer or supplier, carried onto the party line for ageing. */
   partyId?: string;
+  /**
+   * The part of the business this document belongs to, as a cost centre's
+   * code.
+   *
+   * WHY IT GOES ON EVERY LINE AND NOT JUST THE EXPENSE LINE
+   *
+   * The obvious thing is to tag only the line that carries the cost, since
+   * that is the figure a cost-centre report adds up. But then the entry no
+   * longer balances *within* the centre -- it has a debit tagged Marketing
+   * and a credit tagged nothing -- and any report that filters the journal by
+   * centre and checks that it balances would find it broken. Tagging every
+   * line keeps each centre's slice of the journal a balanced set of entries
+   * in its own right, which is what makes a per-centre P&L possible at all.
+   */
+  costCentre?: string;
   narration?: string;
   /** Net of discount, before tax. Zero on a receipt or payment. */
   taxableValue?: MoneyInput;
@@ -658,6 +673,7 @@ export function postDocument(
         ...(instruction.withParty && doc.partyId
           ? { partyId: doc.partyId }
           : {}),
+        ...(doc.costCentre ? { costCentre: doc.costCentre } : {}),
       }),
     );
   }

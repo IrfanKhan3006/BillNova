@@ -707,11 +707,45 @@ That is now **five defects in three phases of the same shape — a column or fla
 
 #### Still to come in Phase 3
 
-1. ~~**Expense UI**~~ **Done 14 Dec** — `/expenses`, with the input-credit question asked in rupees. An **edit path is still missing**; an edit that moves the ITC flag must reverse and re-post, not patch.
+1. ~~**Expense UI**~~ **Done 14 Dec** — `/expenses`, with the input-credit question asked in rupees. ~~An **edit path is still missing**~~ **Done 15 Dec** — `PATCH /expenses/:id` reverses and re-posts rather than patching, and the screen says which of the two happened.
 2. ~~**ITC eligibility on purchase bills.**~~ **Done 14 Dec** — see workstream 2.
-3. **Banking, beyond the master.** The model exists; statement import, reconciliation, cheque/PDC, payment routing and the UI do not.
-4. **Stock documents** that write `batchNumber`, `serialNumber` and `expiryDate` — the columns exist with no writer, and the movement vocabulary already reserves `TRANSFER_IN`, `TRANSFER_OUT` and `ADJUSTMENT`.
-5. **Cost centres and budgets.** Much cheaper than the plan assumed, and worth correcting here: this document said they "attach here as dimensions on `JournalLine` plus a budget table", and the Phase 3 baseline above warned that meant migrating the one table Phase 1 made append-only. **It does not.** `costCentre String?` is already on `JournalLine` in both the engine type and the Prisma model, added in Phase 1 "so the shape does not change later". So the remaining work is a `CostCentre` master, a picker, and grouping in the reports — no migration of `journal_lines` at all.
+3. ~~**Banking, beyond the master.**~~ **Done 14–15 Dec** — payment routing to a chosen account, CSV statement import, reconciliation against the bank's own printed closing balance, the cheque/PDC lifecycle, and `/banking`.
+4. ~~**Stock documents**~~ **Done 15 Dec** — batch/serial/expiry are written by every document that moves stock, with warehouses, transfers, adjustments, stock journals, FEFO allocation, valuation, expiry and reorder reports, and `/stock`. **Stock ageing is still to come**, and closing stock (R9) still blocks valuation reaching the P&L.
+5. ~~**Cost centres and budgets.**~~ **Done 15 Dec** — `CostCentre` master, `Budget` per period, the picker on the expense form, and `/cost-centres` with its performance and budget reports. The estimate below held: much cheaper than the plan assumed, and worth correcting here: this document said they "attach here as dimensions on `JournalLine` plus a budget table", and the Phase 3 baseline above warned that meant migrating the one table Phase 1 made append-only. **It does not.** `costCentre String?` is already on `JournalLine` in both the engine type and the Prisma model, added in Phase 1 "so the shape does not change later". So the remaining work is a `CostCentre` master, a picker, and grouping in the reports — no migration of `journal_lines` at all.
+
+### Cost centres: two things dev caught
+
+**The expense stored its centre and not one journal line carried it.** The
+column was written, the form sent it, the register showed it — and the
+performance report was empty while saying nothing was wrong. `buildExpensePosting`
+constructs a *fresh* `PostingDocument`, so the field was simply not copied
+across, and from there `postDocument` had nothing to stamp on its lines. **That
+is the seventh defect of the house pattern in this codebase** — a field that
+exists and that nothing downstream reads or forwards — and the first where the
+value was written to its own table correctly, which is what made it invisible.
+Four regression tests now assert the stamp reaches every line of the entry, not
+merely that the expense row holds the code.
+
+**A centre that had spent 4,000 reported a net of nil.** The list's first
+version did `sum(debit) - sum(credit)` over the tagged lines, which is zero *by
+construction*: both sides of a tagged entry carry the same code, deliberately,
+so that each centre's slice of the journal balances on its own. Worse, it
+contradicted the performance report one click away. Both now count only
+`INCOME` and `EXPENSE` natures — what the centre cost, not what its entries
+summed to.
+
+**What is not tagged is stated, not hidden.** On dev the performance report
+shows 4,000 against 86 untagged lines, and says so next to the total. A
+cost-centre report showing a fraction of the P&L is the normal case while
+tagging is optional; the alarming reading is the one where the gap is not
+named. Equally, a code with no centre behind it is listed as orphaned rather
+than dropped, so the report cannot disagree with the journal.
+
+**An unknown code is refused, so the UI must offer the list.** `resolveCode` is
+the gate — a typo becomes a 400, not a row in a report nobody can trace — which
+is exactly why the expense form feeds its picker from `GET /cost-centres`
+instead of taking free text. A refusal the user could not have avoided is a
+defect in the screen, not in the rule.
 
 ### Phase 4 — Enterprise and breadth · ~24+ weeks
 Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, follow-ups, statements, WhatsApp and email automation); approval workflows; document management; notification centre; backup and restore; public API. Manufacturing and BOM last — least demand in the current tenant mix, highest cost, and blocked on fractional quantities anyway.
