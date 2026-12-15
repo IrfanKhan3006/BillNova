@@ -9,6 +9,7 @@ import { FiscalYearsModule } from '../fiscal-years/fiscal-years.module';
 import { StockModule } from '../stock/stock.module';
 import { AccountingModule } from '../accounting/accounting.module';
 import { SubscriptionModule } from '../subscription/subscription.module';
+import { BranchesModule } from '../branches/branches.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { SubscriptionModule } from '../subscription/subscription.module';
     StockModule,
     FiscalYearsModule,
     AccountingModule,
+    BranchesModule,
   ],
   controllers: [InvoicesController, PublicBillsController],
   providers: [InvoicesService],

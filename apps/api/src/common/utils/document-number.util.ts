@@ -64,6 +64,13 @@ export interface DocumentNumberConfig {
    * getting the wrong series.
    */
   seriesType?: NumberedDocumentType;
+  /**
+   * The branch raising the document, when one was named.
+   *
+   * A branch numbers from its own series row and never from the business-wide
+   * one, so this does not fall back: see the throw below.
+   */
+  branchId?: string | null;
 }
 
 export interface GeneratedDocumentNumber {
@@ -93,7 +100,21 @@ export async function generateDocumentNumber(
       tenantId,
       config.seriesType,
       isTaken,
+      { branchId: config.branchId ?? null },
     );
+
+    // A branch with no series row is a configuration fault, not a tenant that
+    // has yet to be seeded. Scheme 2 below would hand out a business-wide
+    // number -- INV-00042 for a bill the customer was told came from Pune --
+    // and nothing downstream would notice. Branches get their series when they
+    // are created, so this only fires if the row was removed under it.
+    if (!allocated && config.branchId) {
+      throw new NotFoundException(
+        'That branch has no number series for this document type, so a ' +
+          'number cannot be issued for it. Restore the branch\'s series ' +
+          'before raising documents there.',
+      );
+    }
 
     if (allocated) {
       // The legacy counter is kept in step so that a rollback of the series

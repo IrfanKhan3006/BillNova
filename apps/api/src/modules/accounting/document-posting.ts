@@ -65,7 +65,18 @@ export function invoicePosts(status: string): boolean {
   return status !== 'DRAFT' && status !== 'VOID';
 }
 
-export function salesInvoiceDoc(invoice: any): PostingDocument {
+export function salesInvoiceDoc(
+  invoice: any,
+  /**
+   * The cost centre every line of this entry carries -- in practice the
+   * branch's, when the bill was raised at one.
+   *
+   * Taken as an argument rather than read off `invoice` because the invoice
+   * row holds a `branchId`, not a code, and resolving it here would mean a
+   * query inside a pure document builder. The caller has the branch already.
+   */
+  costCentre?: string | null,
+): PostingDocument {
   return {
     sourceType: 'SALES_INVOICE',
     sourceId: invoice.id,
@@ -77,6 +88,7 @@ export function salesInvoiceDoc(invoice: any): PostingDocument {
     roundOff: invoice.roundOff ?? 0,
     total: invoice.totalAmount,
     narration: `Sales ${invoice.invoiceNumber}`,
+    ...(costCentre ? { costCentre } : {}),
   };
 }
 

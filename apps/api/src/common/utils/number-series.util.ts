@@ -68,6 +68,17 @@ export interface AllocateOptions {
   fiscalYearId?: string | null;
   /** Label to embed when the series restarts annually, e.g. "26-27". */
   fiscalYearLabel?: string | null;
+  /**
+   * The branch whose series to draw from. Null -- the default -- means the
+   * business-wide series, which is the only row every existing tenant has.
+   *
+   * The two cases are mutually exclusive by design: a branch draws from its
+   * own row or from nothing. If a branch could fall back to the business-wide
+   * series it would hand out a number with the wrong prefix on it, and a bill
+   * whose number says the wrong shop is worse than a bill that failed to
+   * issue.
+   */
+  branchId?: string | null;
 }
 
 /**
@@ -84,11 +95,13 @@ export async function allocateFromSeries(
   options: AllocateOptions = {},
 ): Promise<AllocatedNumber | null> {
   const fiscalYearId = options.fiscalYearId ?? null;
+  const branchId = options.branchId ?? null;
 
-  // `$queryRawUnsafe` with bound parameters, not interpolation: the only
-  // untrusted values are the three parameters, and they are bound. The SQL
-  // itself is a constant apart from the NULL comparison, which cannot be
-  // parameterised the same way for both cases.
+  // `$queryRawUnsafe` with bound parameters, not interpolation: every
+  // untrusted value is bound. The SQL itself is a constant apart from the
+  // NULL comparisons, which cannot be parameterised the same way for both
+  // cases -- `= NULL` is never true, so the IS NULL form has to be written
+  // out rather than passed in.
   const sql = `
     UPDATE "number_series"
     SET "nextNumber" = "nextNumber" + 1,
@@ -96,7 +109,8 @@ export async function allocateFromSeries(
     WHERE "tenantId" = $1
       AND "documentType" = $2
       AND "deletedAt" IS NULL
-      AND ${fiscalYearId === null ? '"fiscalYearId" IS NULL' : '"fiscalYearId" = $3'}
+      AND ${fiscalYearId === null ? '"fiscalYearId" IS NULL' : `"fiscalYearId" = $${branchId === null ? 3 : 4}`}
+      AND ${branchId === null ? '"branchId" IS NULL' : '"branchId" = $3'}
     RETURNING "prefix",
               "separator",
               "padding",
@@ -104,10 +118,11 @@ export async function allocateFromSeries(
               "nextNumber" - 1 AS "counter"
   `;
 
-  const params =
-    fiscalYearId === null
-      ? [tenantId, documentType]
-      : [tenantId, documentType, fiscalYearId];
+  // $3 is the branch when there is one, so that the common case -- a
+  // business-wide series with no fiscal year -- still binds exactly two.
+  const params: unknown[] = [tenantId, documentType];
+  if (branchId !== null) params.push(branchId);
+  if (fiscalYearId !== null) params.push(fiscalYearId);
 
   const rows = await tx.$queryRawUnsafe<SeriesRow[]>(sql, ...params);
   const row = rows?.[0];

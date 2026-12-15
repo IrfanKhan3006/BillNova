@@ -863,7 +863,7 @@ exists in every phase so far. What is actually there:
 | Multi-company | **Nothing.** `User.tenantId` is a single nullable FK, and *both* user-creation paths refuse an email that already exists anywhere — the comment on one says "login is by email alone, so it must be unique across all active accounts". So one proprietor with two firms needed two logins and two passwords. |
 | "Manage Business" | Not multi-company. A read-only mirror of the platform-admin figures, gated by a **hard-coded tenant-id allowlist** in `apps/web/app/lib/manageBusiness.ts`. |
 | `TenantsController` | A stub. `GET /tenants` returns `{ module: 'Tenants', status: 'Working' }`. |
-| Branches | Only warehouses, and those are stock-only by design — a warehouse deliberately has no ledger. |
+| Branches | Only warehouses, and those are stock-only by design — a warehouse deliberately has no ledger. **Built 15 Dec 2026** — as a dimension over the existing cost centre, not as a second ledger; see below. |
 | Roles | Still the coarse `Role` enum §6 said must be refined *before* vouchers, period close and payroll ship. Two of those three have now shipped. **Open debt, not Phase 4 scope.** |
 
 **The measurement that decided the order of work:** 186 endpoints read the
@@ -952,6 +952,81 @@ an invoice into the second firm left the first with zero of each, and the
 second firm's invoice numbering started at INV-00001. A business the login does
 not belong to is refused with 403. Accounting's own per-business gate still
 applies. After a refresh, the session is still on the business it was on.
+
+#### Multi-branch — built 15 December 2026
+
+**The design decision, made before any code: a branch is a dimension, not a
+second set of books.** Two shops in one state share a GSTIN. They file one
+GSTR-1 between them, they have one Trial Balance, and their stock is one pool
+the owner moves between godowns. Making each shop a tenant would split all of
+that and then ask the owner to add it back up by hand each month — and the
+figure they arrived at would not be the figure on the return. A shop in
+*another* state genuinely is a separate registration, and that case was already
+served the day before: it is a second business, which `TenantMembership` lets
+one login hold. So `Branch.stateCode` exists to be **refused** when it differs
+from the tenant's, not to enable anything.
+
+**So it reuses the dimension that already exists.** Each branch owns a cost
+centre (`BR_MUM`), created with it; every document raised there posts with that
+code on every line, through `PostingDocument.costCentre`, which has stamped
+every line since Phase 1. Branch profitability is therefore the Phase 3
+cost-centre performance report — not a second report. No new column on
+`journal_lines`, no second reporting stack, and the branch P&L cannot disagree
+with the cost-centre one because they are the same query. Verified on dev:
+Mumbai 2,800 and Pune 1,600 against a Trial Balance of 5,664 that ties, with
+the four lines of the pre-branch bill correctly stated as untagged.
+
+**What is genuinely new is small:** its own number series, its own address on
+the bill, and its own godown so a Pune sale does not relieve Mumbai's stock.
+`NumberSeries.branchId` and `Invoice.branchId`; `MUM-INV-00001` and
+`PUN-INV-00001` issued independently, verified on dev.
+
+**Three decisions written onto the model.**
+
+- **A branch draws from its own series or from nothing.** `generateDocumentNumber`
+  falls back to the legacy tenant counter for a tenant with no series — that
+  fallback is what made the series switchover safe. For a branch it is a trap:
+  it would issue `INV-00042` for a bill the customer was told came from Pune,
+  and nothing downstream would notice. So a named branch with no series row
+  throws instead.
+- **INVOICE and ADVANCE are seeded, and nothing else.** Those are the two the
+  invoice service draws from, and they come as a pair because a settled advance
+  is renumbered into the regular series. The other eleven document types cannot
+  stamp a branch yet, so seeding them would put rows in `number_series` that
+  nothing reads — the column-with-no-writer problem created rather than solved.
+- **A closed branch's code is never handed back**, unlike a cost centre's. A
+  customer holding `PUN-INV-00042` has to still be able to be told which shop
+  issued it. Closing retires the series and the cost centre; reopening restores
+  both and the numbering carries on from where it stopped (verified: `PUN-INV-00003`
+  after a close and a reopen, not a restart at 1).
+
+**The defect this found, which is the ninth instance of the house pattern — and
+the first in the other direction.** The pattern has always been *a column
+exists and nothing writes to it*. This was the inverse: **a constraint exists in
+the database and nothing in the repo shows it.**
+`20261206130000_number_series` created a *partial* unique index —
+`(tenantId, documentType) WHERE fiscalYearId IS NULL` — precisely because
+Postgres treats NULLs as distinct, so the Prisma unique index does not actually
+enforce the continuous case. Prisma cannot express a partial index, so it is
+absent from `schema.prisma`, and `20261215200000_branches` widened the Prisma
+index believing that was the constraint. Result: the **first** branch got its
+series and the **second** died with a bare 500. It could only ever have been
+caught at the second branch, and it was, on dev.
+`20261215213000_branch_series_uniqueness` replaces the one partial index with
+two — business-wide (`branchId IS NULL`) and per-branch (`branchId IS NOT NULL`,
+so no nullable key column and a real constraint) — and `schema.prisma` now
+carries a comment telling the next reader that its `@@unique` is not the whole
+story.
+
+**Two more found by testing the thing rather than the code.** A closed branch
+reported "that branch does not exist", because `resolve` filtered on
+`deletedAt: null` — it exists, it is closed, and the difference is the
+difference between reopening it and hunting for a data problem. And
+`includeInactive` lifted only the `isActive` filter while closing sets
+`deletedAt` too, so "show closed branches" returned the same list as without
+it and the Reopen button had nothing to appear on.
+
+---
 
 **Full document, solo: ~66–79 focused weeks ≈ 15–18 months.** Phases 0+1 alone: **~14–19 weeks ≈ 4–5 months.**
 

@@ -157,6 +157,12 @@ export default function BillingPage() {
   const [notes, setNotes] = useState('');
   const [discountPercent, setDiscountPercent] = useState<string>('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+
+  // Which shop is raising this bill (roadmap Phase 4). A business with no
+  // branches never sees the field: the list comes back empty and the block
+  // below renders nothing, so the single-shop form is exactly as it was.
+  const [branches, setBranches] = useState<any[]>([]);
+  const [branchId, setBranchId] = useState('');
   
   // Items array
   const [items, setItems] = useState<InvoiceItemInput[]>([
@@ -178,6 +184,21 @@ export default function BillingPage() {
 
   // Tax Mode: Intra-state (CGST + SGST) vs Inter-state (IGST)
   const [taxType, setTaxType] = useState<'INTRA' | 'INTER'>('INTRA');
+
+  useEffect(() => {
+    // Branches, and the one new bills default to. A failure is swallowed: a
+    // team member who cannot list branches must still be able to bill, and
+    // then the server applies the default branch itself.
+    api
+      .get('/branches')
+      .then((rows: any) => {
+        const list = Array.isArray(rows) ? rows : [];
+        setBranches(list);
+        const fallback = list.find((b: any) => b.isDefault) ?? list[0];
+        if (fallback) setBranchId(fallback.id);
+      })
+      .catch(() => setBranches([]));
+  }, []);
 
   useEffect(() => {
     if (selectedCustomerId) {
@@ -865,6 +886,7 @@ export default function BillingPage() {
 
       const res = await api.post('/invoices', {
         customerId: selectedCustomerId,
+        ...(branchId ? { branchId } : {}),
         items: filteredItems.map((item) => ({
           productId: item.productId || undefined,
           name: item.name,
@@ -2230,6 +2252,28 @@ export default function BillingPage() {
                     ))}
                   </select>
                 </div>
+
+                {branches.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Branch *</label>
+                    <div className="relative mt-2">
+                      <select
+                        value={branchId}
+                        onChange={(e) => setBranchId(e.target.value)}
+                        className="block w-full rounded-lg border border-zinc-200 dark:border-zinc-805 bg-white dark:bg-zinc-950 px-4 py-2.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        {branches.map((b: any) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name} ({b.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      Decides the bill number and the address printed on it.
+                    </p>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Invoice Date *</label>

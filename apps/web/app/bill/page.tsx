@@ -31,6 +31,13 @@ interface PublicBill {
   notes?: string | null;
   doctorName?: string | null;
   diagnosis?: string | null;
+  /** The shop that raised it. Absent for a business with no branches. */
+  branch?: {
+    name: string;
+    code: string;
+    address?: string | null;
+    phone?: string | null;
+  } | null;
   customer: {
     name: string;
     phone?: string | null;
@@ -149,15 +156,25 @@ export default function PublicBillPage() {
               )}
               <div>
                 <h1 className="text-xl font-black tracking-tight">{bill.tenant.name}</h1>
-                {bill.tenant.address && (
-                  <p className="mt-1 flex items-start gap-1 text-xs text-zinc-600">
-                    <MapPin className="mt-0.5 h-3 w-3 shrink-0" />
-                    <span>{bill.tenant.address}</span>
+                {/* The branch's own address and phone where it has them,
+                    the business's otherwise. A branch is not a separate
+                    business, so the heading stays the business name and the
+                    branch is named under it -- which is also what the bill
+                    number says. */}
+                {bill.branch?.name && (
+                  <p className="mt-0.5 text-xs font-semibold text-zinc-700">
+                    {bill.branch.name} branch
                   </p>
                 )}
-                {bill.tenant.phone && (
+                {(bill.branch?.address || bill.tenant.address) && (
+                  <p className="mt-1 flex items-start gap-1 text-xs text-zinc-600">
+                    <MapPin className="mt-0.5 h-3 w-3 shrink-0" />
+                    <span>{bill.branch?.address || bill.tenant.address}</span>
+                  </p>
+                )}
+                {(bill.branch?.phone || bill.tenant.phone) && (
                   <p className="mt-0.5 flex items-center gap-1 text-xs text-zinc-600">
-                    <Phone className="h-3 w-3" /> {bill.tenant.phone}
+                    <Phone className="h-3 w-3" /> {bill.branch?.phone || bill.tenant.phone}
                   </p>
                 )}
                 {bill.tenant.email && (

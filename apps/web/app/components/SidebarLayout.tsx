@@ -42,6 +42,7 @@ import {
   Percent,
   Scale,
   BookOpen,
+  Store,
 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import InstallApp from './InstallApp';
@@ -97,6 +98,7 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
     { name: 'Expenses', href: '/expenses', icon: Wallet, tenantAdminOnly: true },
     { name: 'Banking', href: '/banking', icon: Landmark, tenantAdminOnly: true },
     { name: 'Stock', href: '/stock', icon: Boxes, tenantAdminOnly: true },
+    { name: 'Branches', href: '/branches', icon: Store, tenantAdminOnly: true },
     { name: 'Cost Centres', href: '/cost-centres', icon: Target, tenantAdminOnly: true },
     { name: 'Team Users', href: '/team', icon: UserPlus, adminOnly: true },
     { name: 'Manage Business', href: '/manage-business', icon: Building2, manageBusinessOnly: true },

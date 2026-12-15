@@ -172,6 +172,7 @@ model Tenant {
   budgets           Budget[]
   stockClosings     StockClosing[]
   memberships       TenantMembership[]
+  branches          Branch[]
 
   @@map("tenants")
 }
@@ -217,6 +218,72 @@ model User {
 
   @@unique([tenantId, email])
   @@map("users")
+}
+
+/// A place the business trades from (roadmap Phase 4, multi-branch).
+///
+/// WHAT A BRANCH IS NOT: a second set of books.
+///
+/// This is the decision the whole model turns on. Two shops in one state share
+/// a GSTIN, file one return, and have one Trial Balance -- so a branch cannot
+/// be a tenant, and giving it its own chart would mean reconciling halves
+/// against a single statutory total, which is exactly the trap warehouses were
+/// kept out of for stock. A branch is therefore a *dimension*: the same
+/// journal, sliced.
+///
+/// WHICH MEANS IT REUSES THE DIMENSION THAT ALREADY EXISTS. Every branch owns
+/// a cost centre, created with it, and documents raised at a branch post with
+/// that centre on every line. Branch profitability then comes out of the
+/// cost-centre performance report with no second reporting stack and no new
+/// column on `journal_lines` -- the append-only table Phase 1 was careful
+/// about. Same payoff as giving bank accounts their own ledgers: no statement
+/// had to learn anything.
+///
+/// WHAT IS GENUINELY NEW is the part people actually ask for: its own
+/// numbering, so a bill reads MUM-INV-00042 and not a shared sequence, and its
+/// own address on that bill, because the place of supply and the shop a
+/// customer walked into are facts about the branch.
+model Branch {
+  id       String @id @default(uuid())
+  tenantId String
+
+  name String
+  /// Short, upper-cased, and used as the numbering prefix: MUM, PUN, NAGPUR.
+  code String
+
+  /// Printed on documents raised here. A branch with no address of its own
+  /// falls back to the tenant's, which is the single-shop case.
+  address   String?
+  phone     String?
+  /// The two-digit GST state code this branch trades from. Same GSTIN as the
+  /// rest of the business unless the branch is in another state, in which case
+  /// that is a separate registration and therefore a separate business.
+  stateCode String?
+
+  /// The cost centre carrying this branch's slice of the journal. Created with
+  /// the branch and not meant to be edited by hand -- see the note above.
+  costCentreCode String?
+
+  /// Where stock raised here moves from, so a sale in Pune does not quietly
+  /// relieve the Mumbai godown.
+  warehouseId String?
+
+  isDefault Boolean @default(false)
+  isActive  Boolean @default(true)
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant    Tenant         @relation(fields: [tenantId], references: [id])
+  warehouse Warehouse?     @relation(fields: [warehouseId], references: [id])
+  series    NumberSeries[]
+  invoices  Invoice[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isActive])
+  @@map("branches")
 }
 
 /// Which businesses a login can act for (roadmap Phase 4, multi-company).
@@ -464,6 +531,10 @@ model Invoice {
   date           DateTime      @default(now())
   dueDate        DateTime
   createdById    String? // User who created the bill (for per-user analytics)
+  /// Which branch raised it (roadmap Phase 4). Null on every bill written
+  /// before branches existed, and on every single-shop tenant, which is why
+  /// it is nullable rather than defaulted to a branch nobody created.
+  branchId       String?
   status         InvoiceStatus @default(DRAFT)
   discountAmount Decimal       @default(0) @db.Decimal(18, 2)
   taxAmount      Decimal       @default(0) @db.Decimal(18, 2)
@@ -546,6 +617,7 @@ model Invoice {
 
   tenant            Tenant             @relation(fields: [tenantId], references: [id])
   customer          Customer           @relation(fields: [customerId], references: [id])
+  branch            Branch?            @relation(fields: [branchId], references: [id])
   items             InvoiceItem[]
   payments          Payment[]
   creditNotes       CreditNote[]
@@ -1762,6 +1834,7 @@ model Warehouse {
   movements          StockMovement[]
   stockDocumentsFrom StockDocument[] @relation("StockDocumentFrom")
   stockDocumentsTo   StockDocument[] @relation("StockDocumentTo")
+  branches           Branch[]
 
   @@unique([tenantId, name])
   @@map("warehouses")
@@ -2113,13 +2186,30 @@ model NumberSeries {
   fiscalYearId  String?
   resetAnnually Boolean @default(false)
 
+  /// Which branch this series belongs to. Null is the business-wide series,
+  /// which is what every tenant has today. A branch gets its own row so that
+  /// Mumbai and Pune each number from 1 with their own prefix, instead of
+  /// sharing one sequence that tells a customer nothing about where their
+  /// bill came from.
+  branchId String?
+
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
 
-  @@unique([tenantId, documentType, fiscalYearId])
+  branch Branch? @relation(fields: [branchId], references: [id])
+
+  /// NOT THE WHOLE STORY. This index has two nullable key columns, and
+  /// Postgres treats NULLs as distinct, so on its own it permits two
+  /// business-wide series for the same document type. The real constraints are
+  /// two PARTIAL unique indexes that Prisma cannot express and that therefore
+  /// do not appear here -- see
+  /// migrations/20261215213000_branch_series_uniqueness. Before assuming what
+  /// this table enforces, read that file: the gap between the two cost a 500
+  /// on the second branch ever created.
+  @@unique([tenantId, documentType, fiscalYearId, branchId])
   @@index([tenantId])
   @@map("number_series")
 }

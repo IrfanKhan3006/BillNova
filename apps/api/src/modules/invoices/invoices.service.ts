@@ -31,6 +31,7 @@ import {
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
+import { BranchesService } from '../branches/branches.service';
 
 /**
  * Maps a computed line onto the `invoice_items` columns. `description` is
@@ -80,6 +81,7 @@ export class InvoicesService {
     private stock: StockService,
     private fiscalYears: FiscalYearService,
     private posting: PostingService,
+    private branches: BranchesService,
   ) {}
 
   async list(
@@ -257,6 +259,13 @@ export class InvoicesService {
             businessType: true,
           },
         },
+        // The shop that raised it, so the bill prints the address the customer
+        // actually walked into rather than head office's. Name and code too:
+        // the number already says PUN, and a bill whose number and heading
+        // disagree is the kind of thing a customer rings up about.
+        branch: {
+          select: { name: true, code: true, address: true, phone: true },
+        },
       },
     });
 
@@ -333,6 +342,15 @@ export class InvoicesService {
         throw new NotFoundException('Tenant profile not found.');
       }
 
+      // 0b2. Which shop raised this bill.
+      //
+      // Resolved once, here, because three separate things hang off it: the
+      // series the number comes from, the godown the goods leave, and the
+      // cost centre the entry posts under. A request that names no branch
+      // gets the default one, or null for a business with none -- which is
+      // every tenant until they add their first.
+      const branch = await this.branches.resolve(tenantId, data.branchId, tx);
+
       // 0c. Where the supply went, decided once. CGST+SGST versus IGST
       // follows from it, and so does the GSTR-1 table the sale lands in.
       // The supply type is settled below, once the lines are costed: only the
@@ -344,17 +362,30 @@ export class InvoicesService {
         isExport: Boolean(data.isExport),
       });
 
+      // The branch's godown stands in for a line that names none, so a sale
+      // in Pune does not quietly relieve the Mumbai stock. A line that names
+      // one is left alone: the person entering it knows where the goods
+      // actually came from, and a branch may well sell from a central godown.
+      const lines =
+        branch?.warehouseId
+          ? items.map((item: any) =>
+              item?.warehouseId
+                ? item
+                : { ...item, warehouseId: branch.warehouseId },
+            )
+          : items;
+
       // 1. Calculations
       // Shared with every other document type, so an invoice, the sales order
       // it came from and a credit note against it all round identically.
-      const products = await loadProductMap(tx, tenantId, items);
+      const products = await loadProductMap(tx, tenantId, lines);
 
       // A batch-tracked line saved with no batch number can never be traced
       // to a lot again -- the information existed only while someone was
       // looking at the goods. So this refuses the save rather than warning.
-      this.stock.assertTrackingSatisfied(products, items);
+      this.stock.assertTrackingSatisfied(products, lines);
       const totals = computeDocumentTotals(
-        items,
+        lines,
         (item) => products.get(String(item.productId || '')) || null,
         directDiscount,
         'salesPrice',
@@ -412,6 +443,7 @@ export class InvoicesService {
               prefix: tenant.advancePrefix || 'ADV',
               currentCounter: tenant.advanceCounter || 0,
               seriesType: 'ADVANCE',
+              branchId: branch?.id ?? null,
             }
           : {
               delegate: tx.invoice,
@@ -420,6 +452,7 @@ export class InvoicesService {
               prefix: tenant.invoicePrefix || 'INV',
               currentCounter: tenant.invoiceCounter || 0,
               seriesType: 'INVOICE',
+              branchId: branch?.id ?? null,
             },
       );
 
@@ -456,6 +489,7 @@ export class InvoicesService {
           tenantId,
           createdById,
           customerId,
+          branchId: branch?.id ?? null,
           invoiceNumber,
           date: invoiceDate,
           dueDate,
@@ -558,7 +592,7 @@ export class InvoicesService {
       if (invoicePosts(finalStatus)) {
         await this.posting.postDocumentSoftly(tx, {
           tenantId,
-          doc: salesInvoiceDoc(invoice),
+          doc: salesInvoiceDoc(invoice, branch?.costCentreCode),
           createdById,
           strict: await this.posting.isStrict(tx, tenantId),
         });
@@ -752,7 +786,14 @@ export class InvoicesService {
       if (invoicePosts(finalStatus)) {
         await this.posting.repostDocument(tx, {
           tenantId,
-          doc: salesInvoiceDoc(updatedInvoice),
+          doc: salesInvoiceDoc(
+            updatedInvoice,
+            await this.branches.costCentreFor(
+              tenantId,
+              updatedInvoice.branchId,
+              tx,
+            ),
+          ),
         });
       } else {
         await this.posting.reverseDocument(tx, {
@@ -930,6 +971,7 @@ export class InvoicesService {
                 prefix: tenant.advancePrefix || 'ADV',
                 currentCounter: tenant.advanceCounter || 0,
                 seriesType: 'ADVANCE',
+                branchId: invoice.branchId,
               }
             : {
                 delegate: tx.invoice,
@@ -938,6 +980,7 @@ export class InvoicesService {
                 prefix: tenant.invoicePrefix || 'INV',
                 currentCounter: tenant.invoiceCounter || 0,
                 seriesType: 'INVOICE',
+                branchId: invoice.branchId,
               },
         );
 
@@ -1007,6 +1050,9 @@ export class InvoicesService {
         prefix: tenant.invoicePrefix || 'INV',
         currentCounter: tenant.invoiceCounter || 0,
         seriesType: 'INVOICE',
+        // The branch the advance was raised at. A settled MUM advance becomes
+        // a MUM tax invoice, not a head-office one.
+        branchId: advanceInvoice.branchId,
       },
     );
 

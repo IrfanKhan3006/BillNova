@@ -91,6 +91,19 @@ class CreateInvoiceDto {
   @IsString()
   customerId: string;
 
+  /**
+   * Which shop raised this bill. Omitted means the business's default branch,
+   * or nothing at all for a business with no branches.
+   *
+   * It has to be declared here even though the service only reads
+   * `data.branchId`: `ValidationPipe({ whitelist: true })` strips any property
+   * no DTO declares, so an undeclared field arrives as undefined and the bill
+   * is quietly attributed to the default branch instead.
+   */
+  @IsOptional()
+  @IsString()
+  branchId?: string;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CreateInvoiceItemDto)
