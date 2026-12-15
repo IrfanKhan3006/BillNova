@@ -170,6 +170,7 @@ model Tenant {
   stockDocuments    StockDocument[]
   costCentres       CostCentre[]
   budgets           Budget[]
+  stockClosings     StockClosing[]
 
   @@map("tenants")
 }
@@ -2653,6 +2654,68 @@ model StockDocumentItem {
 
   @@index([stockDocumentId])
   @@map("stock_document_items")
+}
+
+/// A period's closing stock, brought onto the books (roadmap R9).
+///
+/// WHY THIS IS A ROW AND NOT JUST A JOURNAL VOUCHER
+///
+/// The entry itself is an ordinary journal and could be typed by hand -- that
+/// is what a Tally user does today, and what R9 offered as the cheap way out.
+/// What a hand-typed voucher cannot do is say *where the figure came from*.
+/// Closing stock is the one number in a small trader's accounts that moves
+/// profit by lakhs and has no document behind it, so it is the first thing an
+/// auditor asks about, and "someone typed it in March" is not an answer.
+///
+/// This row keeps the valuation the figure was taken from, the method it was
+/// valued under, and the counted figure when a physical count disagreed with
+/// the ledger -- so a year later the entry can still be explained. It also
+/// makes the posting idempotent and reversible through `PostingService` like
+/// every other document, rather than being a voucher nobody can re-derive.
+model StockClosing {
+  id       String @id @default(uuid())
+  tenantId String
+
+  /// The period this closes. `asOn` is its last day and the entry's date.
+  periodStart DateTime
+  asOn        DateTime
+
+  /// What the stock ledger said it was worth, at cost, on `asOn`.
+  valuation Decimal @db.Decimal(18, 2)
+
+  /// "FIFO" | "WEIGHTED_AVERAGE" -- named on the row because a valuation
+  /// without its method stated is not a valuation.
+  method String @default("FIFO")
+
+  /// What was actually posted. Equals `valuation` unless a physical count
+  /// disagreed, in which case this is the count and `countedReason` says why.
+  amount Decimal @db.Decimal(18, 2)
+
+  /// Required when `amount` differs from `valuation`. A closing figure that
+  /// silently overrides the ledger is the single easiest place to dress up a
+  /// year's profit, so the difference has to be explained in writing.
+  countedReason String?
+
+  narration String?
+
+  /// The two entries: the period-end charge and its reversal in the next
+  /// period. Both nullable, because the reversal is posted only once the new
+  /// period has opened.
+  closingEntryId String?
+  openingEntryId String?
+
+  postedAt  DateTime?
+  createdById String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  /// One closing per period end. A second one would put the figure in twice.
+  @@unique([tenantId, asOn])
+  @@index([tenantId, asOn])
+  @@map("stock_closings")
 }
 
 /// A cost centre: the part of the business a cost or a revenue belongs to.

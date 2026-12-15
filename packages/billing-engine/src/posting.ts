@@ -64,6 +64,8 @@ export type PostingSlot =
   | 'bank'
   | 'chequesInHand'
   | 'stock'
+  | 'closingStock'
+  | 'openingStock'
   | 'cogs'
   | 'roundOff';
 
@@ -94,6 +96,8 @@ export const DEFAULT_POSTING_MAP: PostingMap = {
   bank: 'BANK',
   chequesInHand: 'CHEQUES_IN_HAND',
   stock: 'STOCK_IN_HAND',
+  closingStock: 'CLOSING_STOCK',
+  openingStock: 'OPENING_STOCK',
   cogs: 'COGS',
   roundOff: 'ROUND_OFF',
 };
@@ -420,6 +424,42 @@ export const DEFAULT_POSTING_RULES: Record<DocumentType, PostingRule> = {
 
   // A credit note is a sales invoice run backwards, with the debit landing in
   // Sales Return rather than reducing Sales, so turnover stays auditable.
+  /**
+   * Period-end closing stock (roadmap R9).
+   *
+   * WHY THIS IS A VOUCHER AND NOT A LINE ON THE P&L
+   *
+   * The tempting fix for R9 is to have the P&L fetch the stock valuation and
+   * show it as a row. It would read correctly and it would be a lie: the
+   * Balance Sheet would still show no stock, the Trial Balance would not
+   * contain the figure, and the two statements would disagree with each other
+   * about the same business. Closing stock is an entry, and once it is an
+   * entry every statement picks it up with no statement code changing at all
+   * -- which is the same reason bank accounts were given their own ledgers.
+   *
+   * Dated the last day of the period. The counterpart is reversed on the
+   * first day of the next one by OPENING_STOCK, because goods unsold on 31
+   * March are a cost of the year they are finally sold in.
+   */
+  CLOSING_STOCK: {
+    voucherType: 'JOURNAL',
+    requires: ['total'],
+    instructions: [
+      { target: 'stock', side: 'DEBIT', amount: 'total' },
+      { target: 'closingStock', side: 'CREDIT', amount: 'total' },
+    ],
+  },
+
+  /** Last period's closing stock, charged to this period as it opens. */
+  OPENING_STOCK: {
+    voucherType: 'JOURNAL',
+    requires: ['total'],
+    instructions: [
+      { target: 'openingStock', side: 'DEBIT', amount: 'total' },
+      { target: 'stock', side: 'CREDIT', amount: 'total' },
+    ],
+  },
+
   CREDIT_NOTE: {
     voucherType: 'CREDIT_NOTE',
     requires: ['total', 'taxableValue'],
@@ -505,6 +545,15 @@ export function assertTotalsConsistent(doc: PostingDocument): void {
   const settlementOnly =
     doc.sourceType === 'PAYMENT_RECEIVED' || doc.sourceType === 'PAYMENT_MADE';
   if (settlementOnly) return;
+
+  // Closing and opening stock carry a valuation, not a supply. There is no
+  // taxable value to agree with -- nothing is being sold to anyone, so there
+  // is no GST and nothing to round -- and `total` is the whole document. The
+  // invariant below would read that as a 1,32,440 discrepancy and refuse the
+  // one entry R9 exists to make possible.
+  const valuationOnly =
+    doc.sourceType === 'CLOSING_STOCK' || doc.sourceType === 'OPENING_STOCK';
+  if (valuationOnly) return;
 
   const expected = sum(doc.taxableValue, taxTotal(doc.tax), doc.roundOff);
   const total = toAmount(doc.total);

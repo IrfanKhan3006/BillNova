@@ -1,5 +1,6 @@
 import {
   containsDate,
+  endOfUtcDay,
   fiscalYearName,
   indianFiscalYearBounds,
   periodClosedMessage,
@@ -165,5 +166,35 @@ describe('periodClosedMessage', () => {
     expect(message).toContain('2027-03-31');
     expect(message).toContain('Reopen');
     expect(message).toContain('open period');
+  });
+});
+
+describe('endOfUtcDay', () => {
+  it('is the last instant of the day, not its midnight', () => {
+    const end = endOfUtcDay(new Date('2027-03-31T00:00:00.000Z'));
+    expect(end.toISOString()).toBe('2027-03-31T23:59:59.999Z');
+  });
+
+  it('includes something stamped late on the same day', () => {
+    // The defect R9 found in the stock valuation: a cut-off of plain midnight
+    // dropped the day's own purchases, so closing stock as at 15 December
+    // left out everything bought on 15 December. Every figure still tied,
+    // which is what made it invisible.
+    const cutoff = endOfUtcDay(new Date('2026-12-15T00:00:00.000Z'));
+    const invoice = new Date('2026-12-15T18:00:00.000Z');
+    expect(invoice.getTime() <= cutoff.getTime()).toBe(true);
+  });
+
+  it('excludes the next day', () => {
+    const cutoff = endOfUtcDay(new Date('2026-12-15T00:00:00.000Z'));
+    expect(
+      new Date('2026-12-16T00:00:00.000Z').getTime() <= cutoff.getTime(),
+    ).toBe(false);
+  });
+
+  it('does not care what time of day it is handed', () => {
+    expect(endOfUtcDay(new Date('2026-12-15T11:22:33.444Z')).toISOString()).toBe(
+      endOfUtcDay(new Date('2026-12-15T00:00:00.000Z')).toISOString(),
+    );
   });
 });

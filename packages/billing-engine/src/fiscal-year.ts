@@ -77,6 +77,20 @@ export function startOfUtcDay(date: Date): Date {
   );
 }
 
+/**
+ * The last instant belonging to `date`'s day.
+ *
+ * The upper bound every "as on" query wants. A date with no time means *that
+ * whole day*, so a cut-off of plain midnight silently drops everything stamped
+ * later the same day -- an invoice at 18:00 on 31 March falling outside a year
+ * ending 31 March. The statements already guard against this; R9 found the
+ * stock valuation did not, and reported stock as at 15 December that left out
+ * 15 December's own purchases.
+ */
+export function endOfUtcDay(date: Date): Date {
+  return new Date(startOfUtcDay(date).getTime() + MS_PER_DAY - 1);
+}
+
 /** The last instant we treat as belonging to `date`'s day: the next day, minus nothing. */
 function startOfNextUtcDay(date: Date): Date {
   return new Date(startOfUtcDay(date).getTime() + MS_PER_DAY);

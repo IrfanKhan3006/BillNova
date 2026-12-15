@@ -710,7 +710,7 @@ That is now **five defects in three phases of the same shape — a column or fla
 1. ~~**Expense UI**~~ **Done 14 Dec** — `/expenses`, with the input-credit question asked in rupees. ~~An **edit path is still missing**~~ **Done 15 Dec** — `PATCH /expenses/:id` reverses and re-posts rather than patching, and the screen says which of the two happened.
 2. ~~**ITC eligibility on purchase bills.**~~ **Done 14 Dec** — see workstream 2.
 3. ~~**Banking, beyond the master.**~~ **Done 14–15 Dec** — payment routing to a chosen account, CSV statement import, reconciliation against the bank's own printed closing balance, the cheque/PDC lifecycle, and `/banking`.
-4. ~~**Stock documents**~~ **Done 15 Dec** — batch/serial/expiry are written by every document that moves stock, with warehouses, transfers, adjustments, stock journals, FEFO allocation, valuation, expiry, reorder and ~~ageing~~ **ageing (15 Dec)** reports, and `/stock`. Closing stock (R9) still blocks valuation reaching the P&L.
+4. ~~**Stock documents**~~ **Done 15 Dec** — batch/serial/expiry are written by every document that moves stock, with warehouses, transfers, adjustments, stock journals, FEFO allocation, valuation, expiry, reorder and ~~ageing~~ **ageing (15 Dec)** reports, and `/stock`. ~~Closing stock (R9) still blocks valuation reaching the P&L.~~ **R9 closed 15 Dec** — see below.
 5. ~~**Cost centres and budgets.**~~ **Done 15 Dec** — `CostCentre` master, `Budget` per period, the picker on the expense form, and `/cost-centres` with its performance and budget reports. The estimate below held: much cheaper than the plan assumed, and worth correcting here: this document said they "attach here as dimensions on `JournalLine` plus a budget table", and the Phase 3 baseline above warned that meant migrating the one table Phase 1 made append-only. **It does not.** `costCentre String?` is already on `JournalLine` in both the engine type and the Prisma model, added in Phase 1 "so the shape does not change later". So the remaining work is a `CostCentre` master, a picker, and grouping in the reports — no migration of `journal_lines` at all.
 
 ### Cost centres: two things dev caught
@@ -786,6 +786,70 @@ Verified on dev with back-dated receipts: a purchase 45 days old lands in
 quantity-weighted average reads 7 against 200 units received the same day, and
 `beyondDays=31` picks up all three.
 
+### Closing stock: how R9 was actually closed
+
+**Periodic, not perpetual, and never posted by software alone.** One entry at
+the period end rather than a posting on every stock movement: it is what every
+Tally SMB does, what a CA expects to find, and it means shrinkage and
+write-offs need no posting of their own — the closing figure is simply lower
+and the difference falls into cost of goods where it belongs. The price is
+real and worth writing down: a ₹50,000 write-off is buried in cost of goods
+rather than shown on its own line, which a tenant with a material one may
+eventually want broken out. And nothing posts without a person: closing stock
+is the one figure in a small trader's accounts that moves profit by lakhs and
+has no document behind it, so "a cron job posted it" is the worst possible
+answer to the first question an auditor asks.
+
+**The entry, and why it is an entry.** `DR Stock-in-Hand / CR Closing Stock`
+dated the period end, reversed as `DR Opening Stock / CR Stock-in-Hand` on the
+following day. The tempting fix was to have the P&L fetch the valuation and
+show it as a row; it would read correctly and it would be a lie, because the
+Balance Sheet would still show no stock and the Trial Balance would not contain
+the figure, so two statements would disagree about the same business. As an
+entry, **no statement code changed at all** — the same payoff as giving bank
+accounts their own ledgers. `CLOSING_STOCK` is INCOME nature, which looks odd
+until you see what it is for: it is the reversal of purchases not yet sold, the
+arithmetic on a nature-driven P&L is exactly right, and it leaves the Purchase
+Account showing the year's gross purchases, which is the figure a CA asks for.
+Crediting `PURCHASES` directly would give the same profit and destroy that.
+
+**Three things dev caught, all of them real:**
+
+1. **The first posting failed with "this business has no ledger CLOSING_STOCK".**
+   `seed` has always been additive, but `ensureSeeded` short-circuited on "has
+   any ledger at all", so the additive path was unreachable for every tenant
+   created before a ledger was added to the chart. This document already listed
+   `seed`'s unreachable additive path among the house-pattern defects; it had
+   never actually bitten, and now it did. `ensureSeeded` compares the tenant's
+   reserved-ledger count against the chart's and tops up the gap.
+
+2. **Closing stock as at 15 December left out 15 December's own purchases** —
+   ₹1,03,040 against the valuation's ₹1,32,440. A cut-off of plain midnight,
+   which is the exact trap `period()` in the accounting controller already
+   guards against and names "the single most-reported bug class in a
+   date-filtered financial report". Every figure still tied, which is what made
+   it invisible. Fixed with an `endOfUtcDay` helper beside `startOfUtcDay`, and
+   applied to the valuation, lots, expiry and ageing reports too, which all had
+   it. Verified: on 14, 15 and 16 December the closing preview, the valuation
+   and the ageing report now agree to the rupee.
+
+3. **A period that has not ended could be closed.** Dev accepted a closing as
+   at 31 March 2027 in December 2026 and produced a plausible-looking set of
+   accounts for a year with three months left to run — and a self-destroying
+   one, since every purchase made between then and March would be charged in
+   full while the closing figure beside it stayed frozen. Refused now.
+
+**The statement's warning became period-aware rather than disappearing.** The
+case to be careful about: a closing is dated the period end and reversed the
+next day, so *any span containing both nets to nil* — correctly, because stock
+carried out of one period is carried into the next. Read the whole year after
+closing only at 31 December and the pair cancels, the purchases stand
+undiminished, and the statement looks exactly as it did before the feature
+existed. Nothing is wrong and the figures cannot say so. So the P&L reports
+which of three cases it is in: closed to this period's end (green, naming the
+figure and the method), closed to an earlier date (amber, saying to read the
+statement up to that date), or not closed at all.
+
 ### Phase 4 — Enterprise and breadth · ~24+ weeks
 Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, follow-ups, statements, WhatsApp and email automation); approval workflows; document management; notification centre; backup and restore; public API. Manufacturing and BOM last — least demand in the current tenant mix, highest cost, and blocked on fractional quantities anyway.
 
@@ -815,7 +879,7 @@ Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, foll
 | R4 | GST rules change, or e-invoice turnover threshold shifts | Medium | Adapter boundary; no GST rule hard-coded outside the engine's config. |
 | R5 | GSP/IRP procurement is the long lead time, not the code | Medium | Start provider selection in parallel with Phase 0; sandbox stub keeps code unblocked. |
 | R6 | Default Chart of Accounts wrong for Indian SMB | Medium | **Still open, deliberately.** Phase 1 shipped on the engineer-written chart; `Tenant.accountingEnabled` defaults to false, so no tenant sees a statement from it. Six questions recorded at the foot of `chart-of-accounts.ts`; only Q4 changes the schema. CA review before any tenant is switched on. |
-| R9 | Purchases expensed on receipt with no closing stock, so a trader's P&L shows a large phantom loss (Phase 1 rehearsal, 8 Dec) | **High** | Everything ties and balances, but a CA rejects it on sight. Decide closing stock before booking CA time: either pull F3 valuation forward from Phase 3, or rely on a manual period-end closing-stock journal, which the voucher module already supports. |
+| R9 | Purchases expensed on receipt with no closing stock, so a trader's P&L shows a large phantom loss (Phase 1 rehearsal, 8 Dec) | ~~**High**~~ **Closed 15 Dec 2026** | **Periodic**, with the figure taken from the F3 valuation and posted by a person, never automatically. `CLOSING_STOCK` and `OPENING_STOCK` ledgers, a `CLOSING_STOCK`/`OPENING_STOCK` posting rule, a `stock_closings` row carrying the valuation, the method and any physical count that overrode it, and `/stock` → Closing stock. Verified on dev: closing 30 Nov 2026 at ₹1,08,800 moved the period from a net loss of 3,800 to a profit of 1,05,000, put the stock on the Balance Sheet, left December carrying the cost, and the Trial Balance ties throughout. |
 | R7 | `deploy/web-new` divergence from git corrupts a web release | ~~Medium~~ ~~Closed~~ **Reopened and fixed 8 Dec 2026** | The 7 Dec reconciliation was right that the folder is *behind* git, and wrong that this made it harmless. `scripts/deploy.sh` builds from `deploy/web-new`, not from `apps/web`, so the Phase 1 UI deployed to dev as three 404s: the pages existed in git and the deploy never saw them. A "verified" deploy of a stale tree is worse than a failed one. Fixed by syncing `apps/web/app/` into `deploy/web-new/app/` before building, preserving the live-only paths — `app/icon.png`, `app/apple-icon.png`, `app/favicon.ico`, `public/` and `.env.production` — and `next.config.ts`, which is **not** stale: it carries `output: "standalone"`, which `apps/web` does not and the deploy requires. Verified by hash either side of the sync. **The standing rule: sync source from `apps/web` into `deploy/web-new` before every web deploy, or make the script do it.** Until the script does, this is a manual step and therefore still a live risk. |
 | R8 | Solo bus factor across a 15-month accounting build | Accepted | Documented posting map and fixture suite are the only real hedge. |
 | R10 | An API deploy inherits `node_modules` and never regenerates the Prisma client, so a schema change ships a client that has never heard of the new column | ~~High~~ **Fixed 8 Dec 2026** | Found by the Accounting flag returning "Internal server error" on dev: migration applied, column present, schema on the server, client eight hours stale — every query touching it threw, and `assertEnabled` selects the same column, so the whole module was dead. Nothing caught it: `/health` stayed 200 and the deploy's own verification passed, because a stale client fails per-column at runtime rather than at boot. `scripts/deploy.sh` now runs `prisma generate` against the shipped schema and fails the deploy if it fails. **This was latent for every schema change, not just this one** — Phase 0 escaped only because that client was regenerated by hand. |
@@ -831,6 +895,6 @@ Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, foll
 5. Write the golden-ledger fixture — before any engine code.
 6. Have a practising CA review the seeded Chart of Accounts.
 7. Design the tax breakup schema against a real GSTR-1 JSON schema, not against the UI.
-8. **Decide closing stock (R9)** before booking the CA, or the review stalls on a phantom loss rather than reaching the parts that are correct.
+8. ~~**Decide closing stock (R9)**~~ **Done 15 Dec 2026.** Periodic, from the valuation, posted by hand. The CA review is no longer blocked on a phantom loss.
 9. ~~**Build the statement UI.**~~ **Done and on dev.** The six statements, the General Ledger drill-down and the voucher pages are live on `dev.billcrafts.com`, with `irfan-trading-co` switched on as the first tenant.
 10. **Before Phase 2** — answer the §7/R2 question: did Phase 1 move activation? The signal to watch is tenants issuing invoices in the last 30 days, which is **5 today**. If it is not meaningfully higher after Phase 1 ships, the problem was never the feature gap, and Phases 2–4 should not be started.

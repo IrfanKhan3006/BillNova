@@ -210,6 +210,57 @@ export class LedgerReportsService {
       totalIncome: toNumber(pl.totalIncome),
       totalExpenses: toNumber(pl.totalExpenses),
       netProfit: toNumber(pl.netProfit),
+      closingStock: await this.closingStockState(tenantId, period),
+    };
+  }
+
+  /**
+   * Whether this P&L carries closing stock, and if not, why it matters
+   * (roadmap R9).
+   *
+   * The warning the statement has shown since Phase 1 -- "closing stock is not
+   * included yet" -- was true of every tenant, because nothing could post it.
+   * Now that something can, the warning has to answer a narrower question:
+   * *does the period being read end on a date that has been closed?*
+   *
+   * THE CASE THIS EXISTS TO HANDLE. A closing entry is dated the period end
+   * and its reversal the next day, so any span containing both nets to nil --
+   * correctly, because stock carried out of one period is carried into the
+   * next. Read the year 2026-27 after closing only at 31 December and the two
+   * cancel, the purchases stand undiminished, and the statement looks exactly
+   * as it did before the feature existed. Nothing is wrong, and a user has no
+   * way to know that from the figures. So the statement says which it is:
+   * closed to this date, closed to an earlier one, or not closed at all.
+   */
+  private async closingStockState(tenantId: string, period: PeriodFilter) {
+    const closings = await this.prisma.stockClosing.findMany({
+      where: { tenantId, deletedAt: null, postedAt: { not: null } },
+      orderBy: { asOn: 'desc' },
+      select: { id: true, asOn: true, amount: true, method: true },
+    });
+
+    const to = period.to ? new Date(period.to) : null;
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+
+    // A closing counts as "this period's" when it falls on the last day the
+    // statement covers. One a day earlier is not the same thing: the stock
+    // bought in between is still expensed in full.
+    const atPeriodEnd = to
+      ? (closings.find((c) => day(c.asOn) === day(to)) ?? null)
+      : null;
+
+    const latest = closings[0] ?? null;
+
+    return {
+      posted: closings.length > 0,
+      atPeriodEnd: atPeriodEnd
+        ? { asOn: atPeriodEnd.asOn, amount: Number(atPeriodEnd.amount), method: atPeriodEnd.method }
+        : null,
+      latest: latest
+        ? { asOn: latest.asOn, amount: Number(latest.amount) }
+        : null,
+      /** True when this statement's figures include no closing stock at all. */
+      openEnded: !to,
     };
   }
 

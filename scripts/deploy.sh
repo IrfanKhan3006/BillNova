@@ -260,7 +260,11 @@ ship() {
       D=$dest
       [ -d \$D/.next/static ] || { echo 'FATAL: .next/static missing on server'; exit 1; }
       B=\$(cat \$D/.next/BUILD_ID)
-      ls \$D/.next/static | grep -qx \"\$B\" || { echo \"FATAL: BUILD_ID \$B not in .next/static\"; exit 1; }
+      # -- and -e: a Next BUILD_ID starts with any base64url character, so
+      # roughly one build in sixteen begins with a hyphen and grep read it as
+      # an option. Two deploys failed this way with \"invalid option -- N\"
+      # before anyone noticed it was the check and not the build.
+      ls \$D/.next/static | grep -qxF -e \"\$B\" || { echo \"FATAL: BUILD_ID \$B not in .next/static\"; exit 1; }
       echo \"  BUILD_ID \$B ok\""
   else
     ( cd "$STAGE/api" && COPYFILE_DISABLE=1 tar --no-xattrs -czf - dist prisma billing-engine ) \

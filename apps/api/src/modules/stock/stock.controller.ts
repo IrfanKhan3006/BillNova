@@ -26,6 +26,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { StockDocumentsService } from './stock-documents.service';
+import { StockClosingService } from './stock-closing.service';
 import { StockReportsService } from './stock-reports.service';
 import { StockService } from './stock.service';
 import { WarehousesService } from './warehouses.service';
@@ -43,6 +44,25 @@ class UpdateWarehouseDto {
   @IsOptional() @IsString() address?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+
+class PostClosingStockDto {
+  /** The period's last day. Defaults to today. */
+  @IsOptional() @IsDateString() asOn?: string;
+
+  @IsOptional()
+  @IsIn(['FIFO', 'WEIGHTED_AVERAGE'])
+  method?: 'FIFO' | 'WEIGHTED_AVERAGE';
+
+  /**
+   * The figure to post. Omitted, the stock ledger's own valuation is used.
+   * Supplied and different, `countedReason` becomes mandatory -- the service
+   * refuses an unexplained override.
+   */
+  @IsOptional() @IsNumber() amount?: number;
+
+  @IsOptional() @IsString() countedReason?: string;
+  @IsOptional() @IsString() narration?: string;
 }
 
 class StockDocumentDto {
@@ -77,6 +97,7 @@ export class StockController {
     private readonly warehouses: WarehousesService,
     private readonly documents: StockDocumentsService,
     private readonly reports: StockReportsService,
+    private readonly closing: StockClosingService,
   ) {}
 
   // ---- Reports ----------------------------------------------------------
@@ -140,6 +161,58 @@ export class StockController {
           }
         : {}),
     });
+  }
+
+  // ---- Closing stock (roadmap R9) ---------------------------------------
+
+  @Get('closing/preview')
+  @ApiOperation({
+    summary: 'What a closing-stock entry would be. Posts nothing',
+  })
+  async closingPreview(
+    @CurrentUser() user: { tenantId: string },
+    @Query('asOn') asOn?: string,
+    @Query('method') method?: string,
+  ) {
+    return this.closing.preview(user.tenantId, {
+      asOn,
+      method: method === 'WEIGHTED_AVERAGE' ? 'WEIGHTED_AVERAGE' : 'FIFO',
+    });
+  }
+
+  @Get('closing')
+  @ApiOperation({ summary: 'Closing-stock entries posted so far' })
+  async closingList(@CurrentUser() user: { tenantId: string }) {
+    return this.closing.list(user.tenantId);
+  }
+
+  @Post('closing')
+  @ApiOperation({
+    summary:
+      'Post the period closing stock, and the opening entry that reverses it',
+  })
+  async postClosing(
+    @CurrentUser() user: { tenantId: string; id?: string; userId?: string },
+    @Body() body: PostClosingStockDto,
+  ) {
+    return this.closing.post(
+      user.tenantId,
+      user.id ?? user.userId ?? null,
+      body ?? {},
+    );
+  }
+
+  @Delete('closing/:id')
+  @ApiOperation({ summary: 'Withdraw a closing, reversing both entries' })
+  async removeClosing(
+    @CurrentUser() user: { tenantId: string; id?: string; userId?: string },
+    @Param('id') id: string,
+  ) {
+    return this.closing.remove(
+      user.tenantId,
+      id,
+      user.id ?? user.userId ?? null,
+    );
   }
 
   @Get('reorder')

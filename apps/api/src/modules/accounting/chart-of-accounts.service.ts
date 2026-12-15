@@ -218,8 +218,34 @@ export class ChartOfAccountsService {
    * seeded inside its own transaction is not made to seed twice.
    */
   async ensureSeeded(tenantId: string, tx: any = this.prisma): Promise<void> {
-    if (await this.isSeeded(tenantId, tx)) return;
-    await this.seed(tenantId, this.prisma);
+    if (!(await this.isSeeded(tenantId, tx))) {
+      await this.seed(tenantId, this.prisma);
+      return;
+    }
+
+    // A SEEDED TENANT IS NOT A FINISHED TENANT
+    //
+    // `seed` has always been additive -- it skips the groups and ledgers that
+    // already exist -- but this method short-circuited on "has any ledger at
+    // all", so that additive path was unreachable for every tenant created
+    // before a new reserved ledger was added to the chart. R9 proved it the
+    // hard way: `CLOSING_STOCK` and `OPENING_STOCK` went into the default
+    // chart, and the first closing-stock posting on dev failed with "this
+    // business has no ledger CLOSING_STOCK in its chart of accounts". Nothing
+    // was wrong with the posting; nothing had ever backfilled the chart.
+    //
+    // It is cheap to get right: the reserved ledgers are the handful the
+    // engine itself names, so if the tenant holds fewer than the chart defines
+    // the additive seed runs and fills the gap. A tenant's own ledgers are
+    // untouched, and so is a reserved one they have renamed.
+    const expected = DEFAULT_CHART_OF_ACCOUNTS.ledgers.filter(
+      (l) => l.reserved,
+    ).length;
+    const held = await tx.ledger.count({
+      where: { tenantId, isReserved: true, deletedAt: null },
+    });
+
+    if (held < expected) await this.seed(tenantId, this.prisma);
   }
 
   /** Every ledger, keyed by code, for the posting layer. */

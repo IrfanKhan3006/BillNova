@@ -498,7 +498,10 @@ function ProfitAndLoss({ data }: { data: any }) {
   return (
     <div className="space-y-4">
       {/* The stock warning. Roadmap R9 — see the note below. */}
-      <StockCaveat expenses={data?.expenses ?? []} />
+      <StockCaveat
+        expenses={data?.expenses ?? []}
+        closingStock={data?.closingStock}
+      />
 
       <div className="grid gap-4 md:grid-cols-2">
         <Section title="Income" rows={data?.income ?? []} total={data?.totalIncome ?? 0} tone="emerald" />
@@ -536,27 +539,85 @@ function ProfitAndLoss({ data }: { data: any }) {
 /**
  * Warns when purchases are sitting in the P&L with no closing stock.
  *
- * This is roadmap R9, and it is the single most likely reason a user calls the
- * figures wrong. Nothing posts to Stock-in-Hand yet, because no valuation
- * method has been chosen, so a trader's purchases are expensed the moment they
- * are received and the P&L shows a loss that the business did not make. The
- * statement is arithmetically right and still misleading, so it says so here
- * rather than letting someone read a loss and panic.
+ * This is roadmap R9, and it was the single most likely reason a user calls
+ * the figures wrong: purchases are expensed the moment goods are received, so
+ * a trader's P&L charges the whole year's buying to the year and reports a
+ * loss the business did not make. It is arithmetically right and still
+ * misleading, so the statement says so rather than letting someone read a loss
+ * and panic.
+ *
+ * Since closing stock can now be posted, the question this answers is
+ * narrower: *does the period being read end on a date that has been closed?*
+ *
+ * The case worth being careful about — a closing entry is dated the period end
+ * and its reversal the next day, so any span containing both nets to nil,
+ * correctly, because stock carried out of one period is carried into the next.
+ * Read the whole year after closing only at 31 December and the pair cancels,
+ * the purchases stand undiminished, and the statement looks exactly as it did
+ * before any of this existed. Nothing is wrong and the figures cannot say so,
+ * which is why the three cases are spelled out separately below.
  */
-function StockCaveat({ expenses }: { expenses: any[] }) {
+function StockCaveat({
+  expenses,
+  closingStock,
+}: {
+  expenses: any[];
+  closingStock?: {
+    posted: boolean;
+    atPeriodEnd: { asOn: string; amount: number; method: string } | null;
+    latest: { asOn: string; amount: number } | null;
+    openEnded: boolean;
+  };
+}) {
   const purchases = (expenses ?? []).find((e) => e.ledger === 'PURCHASES');
   if (!purchases || Number(purchases.amount) === 0) return null;
+
+  // Closed to exactly this period's end: the figures are right, and the
+  // statement says which figure and on what basis rather than going silent.
+  if (closingStock?.atPeriodEnd) {
+    const { asOn, amount, method } = closingStock.atPeriodEnd;
+    return (
+      <div className="flex items-start gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-900/40 bg-emerald-50 dark:bg-emerald-950/20 p-4">
+        <div className="text-xs leading-relaxed text-emerald-900 dark:text-emerald-200/90">
+          <span className="font-bold">
+            Closing stock of {formatRupees(amount)} is included.
+          </span>{' '}
+          Valued at cost ({method === 'WEIGHTED_AVERAGE' ? 'weighted average' : 'FIFO'}) as at{' '}
+          {formatDate(asOn)}, so goods bought and not yet sold are carried as an
+          asset instead of being charged to this period.
+        </div>
+      </div>
+    );
+  }
+
+  const openEnded = closingStock?.openEnded;
+  const latest = closingStock?.latest;
 
   return (
     <div className="flex items-start gap-3 rounded-2xl border border-amber-200 dark:border-amber-900/40 bg-amber-50 dark:bg-amber-950/20 p-4">
       <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-500" />
       <div className="text-xs leading-relaxed text-amber-900 dark:text-amber-200/90">
-        <span className="font-bold">Closing stock is not included yet.</span>{' '}
+        <span className="font-bold">Closing stock is not included here.</span>{' '}
         Purchases of {formatRupees(purchases.amount)} are charged to this period in
-        full, including goods you have bought but not yet sold. Until stock
-        valuation is switched on, this figure overstates your expenses and
-        understates your profit. Post a closing-stock journal voucher at period
-        end if you need the true figure.
+        full, including goods you have bought but not yet sold, so this
+        overstates your expenses and understates your profit.{' '}
+        {openEnded ? (
+          <>
+            This statement has no end date, and closing stock belongs to a
+            period end — give it a “to” date and close that date on the Stock
+            page.
+          </>
+        ) : latest ? (
+          <>
+            Stock was last closed on {formatDate(latest.asOn)} at{' '}
+            {formatRupees(latest.amount)}. A closing is carried back out on the
+            following day, so a statement that spans both the closing and its
+            reversal shows neither — close the date this statement ends on, or
+            read it up to {formatDate(latest.asOn)}.
+          </>
+        ) : (
+          <>Post it from the Closing stock tab on the Stock page.</>
+        )}
       </div>
     </div>
   );

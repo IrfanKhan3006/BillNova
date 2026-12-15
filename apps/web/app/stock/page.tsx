@@ -42,6 +42,7 @@ const TABS = [
   { id: 'expiry', label: 'Expiry' },
   { id: 'ageing', label: 'Ageing' },
   { id: 'reorder', label: 'Reorder' },
+  { id: 'closing', label: 'Closing stock' },
   { id: 'warehouses', label: 'Warehouses' },
   { id: 'documents', label: 'Transfers & adjustments' },
 ] as const;
@@ -88,6 +89,7 @@ export default function StockPage() {
         {tab === 'expiry' && <ExpiryTab />}
         {tab === 'ageing' && <AgeingTab />}
         {tab === 'reorder' && <ReorderTab />}
+        {tab === 'closing' && <ClosingStockTab />}
         {tab === 'warehouses' && <WarehousesTab />}
         {tab === 'documents' && <DocumentsTab />}
       </div>
@@ -672,6 +674,282 @@ function ReorderTab() {
         </table>
       </div>
       <Note>{data.note}</Note>
+    </div>
+  );
+}
+
+/* ─── Closing stock (roadmap R9) ──────────────────────────────────────── */
+
+/**
+ * THE DESIGN RULE HERE: nothing posts without someone choosing to.
+ *
+ * Closing stock is the one figure in a small trader's accounts that moves
+ * profit by lakhs and has no document behind it, which makes it the first
+ * thing an auditor questions. "The software worked it out" is a poor answer
+ * and "a cron job posted it" is a worse one, so the valuation is shown, the
+ * entry is shown line by line, and a person presses the button.
+ */
+function ClosingStockTab() {
+  const [preview, setPreview] = useState<any>(null);
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [asOn, setAsOn] = useState('');
+  const [method, setMethod] = useState('FIFO');
+  const [counted, setCounted] = useState('');
+  const [countedReason, setCountedReason] = useState('');
+  const [narration, setNarration] = useState('');
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const [p, list] = await Promise.all([
+        api.get('/stock/closing/preview', {
+          ...(asOn ? { asOn } : {}),
+          method,
+        }),
+        api.get('/stock/closing'),
+      ]);
+      setPreview(p);
+      setRows(list);
+    } catch (e: any) {
+      setError(e?.message || 'Could not load closing stock.');
+    }
+  }, [asOn, method]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const post = async () => {
+    setError(null);
+    setNotice(null);
+    setSaving(true);
+    try {
+      const amount = counted.trim() === '' ? undefined : Number(counted);
+      const res: any = await api.post('/stock/closing', {
+        ...(asOn ? { asOn } : {}),
+        method,
+        ...(amount !== undefined ? { amount } : {}),
+        ...(countedReason.trim() ? { countedReason: countedReason.trim() } : {}),
+        ...(narration.trim() ? { narration: narration.trim() } : {}),
+      });
+      setNotice(res?.effect ?? 'Posted.');
+      setCounted('');
+      setCountedReason('');
+      setNarration('');
+      load();
+    } catch (e: any) {
+      setError(e?.message || 'Could not post closing stock.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const withdraw = async (row: any) => {
+    if (
+      !window.confirm(
+        `Withdraw the closing stock of ${formatAmount(row.amount)} as at ` +
+          `${formatDate(row.asOn)}?\n\nBoth entries are reversed, not ` +
+          `deleted — so a statement printed before today still reproduces.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const res: any = await api.delete(`/stock/closing/${row.id}`);
+      setNotice(res?.effect ?? 'Withdrawn.');
+      load();
+    } catch (e: any) {
+      setError(e?.message || 'Could not withdraw that entry.');
+    }
+  };
+
+  if (!preview && !error) return <Loading />;
+
+  const override =
+    counted.trim() !== '' &&
+    Math.abs(Number(counted) - num(preview?.valuation)) >= 0.01;
+
+  return (
+    <div>
+      {error && <Err>{error}</Err>}
+      {notice && <Note tone="good">{notice}</Note>}
+
+      <div className="flex flex-wrap items-end gap-3 mb-4">
+        <Field label="Period ends">
+          <input
+            type="date"
+            value={asOn}
+            onChange={(e) => setAsOn(e.target.value)}
+            className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
+          />
+        </Field>
+        <Field label="Valued at">
+          <select
+            value={method}
+            onChange={(e) => setMethod(e.target.value)}
+            className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
+          >
+            <option value="FIFO">FIFO</option>
+            <option value="WEIGHTED_AVERAGE">Weighted average</option>
+          </select>
+        </Field>
+      </div>
+
+      {preview && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <Figure
+              label={`Stock at cost on ${formatDate(preview.asOn)}`}
+              value={formatAmount(preview.valuation)}
+            />
+            <Figure
+              label="Purchases charged this period"
+              value={formatAmount(preview.purchasesInPeriod)}
+              hint="What the P&L currently carries in full"
+            />
+            <Figure label="Financial year" value={preview.fiscalYear} />
+            <Figure
+              label="Already closed on this date"
+              value={preview.alreadyPosted ? 'Yes' : 'No'}
+              tone={preview.alreadyPosted ? 'good' : undefined}
+            />
+          </div>
+
+          <div className="rounded-lg border border-gray-200 bg-white overflow-hidden mb-4">
+            <div className="px-4 py-2 bg-gray-50 border-b border-gray-200 text-sm font-medium text-gray-900">
+              The entry this will post
+            </div>
+            <table className="min-w-full text-sm">
+              <tbody className="divide-y divide-gray-100">
+                {preview.entry.map((l: any) => (
+                  <tr key={l.ledger}>
+                    <Td mono>{l.ledger}</Td>
+                    <Td>{l.side === 'DEBIT' ? 'Debit' : 'Credit'}</Td>
+                    <Td right mono>
+                      {formatAmount(
+                        counted.trim() === '' ? l.amount : Number(counted),
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {!preview.alreadyPosted && (
+            <div className="rounded-lg border border-gray-200 bg-white p-4 sm:p-6 mb-4">
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <Field label="Physical count, if it differs">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={counted}
+                    onChange={(e) => setCounted(e.target.value)}
+                    placeholder={String(num(preview.valuation))}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                </Field>
+                {override && (
+                  <Field label="Why it differs — required">
+                    <input
+                      value={countedReason}
+                      onChange={(e) => setCountedReason(e.target.value)}
+                      placeholder="Counted on 31 March; 14 units damaged in transit"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  </Field>
+                )}
+                <Field label="Note">
+                  <input
+                    value={narration}
+                    onChange={(e) => setNarration(e.target.value)}
+                    placeholder="Optional"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                </Field>
+              </div>
+
+              {override && (
+                <Note tone="warn">
+                  You are posting a figure the stock ledger does not agree with.
+                  That is allowed, and often right — a physical count is better
+                  evidence than a ledger — but the reason is recorded against
+                  the entry, because this is the easiest line in a set of
+                  accounts to dress up a year with.
+                </Note>
+              )}
+
+              <div className="mt-4 flex items-center justify-between gap-3">
+                <p className="text-xs text-gray-500 max-w-xl">{preview.note}</p>
+                <button
+                  onClick={post}
+                  disabled={saving || num(preview.valuation) === 0}
+                  className="shrink-0 px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
+                >
+                  {saving ? 'Posting…' : 'Post closing stock'}
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {rows && rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+          <table className="min-w-full text-sm">
+            <thead className="bg-gray-50 text-gray-600">
+              <tr>
+                <Th>Period end</Th>
+                <Th>Method</Th>
+                <Th right>Ledger said</Th>
+                <Th right>Posted</Th>
+                <Th>Why it differed</Th>
+                <Th />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {rows.map((r) => (
+                <tr key={r.id} className="hover:bg-gray-50">
+                  <Td>{formatDate(r.asOn)}</Td>
+                  <Td>{r.method === 'WEIGHTED_AVERAGE' ? 'Wtd avg' : 'FIFO'}</Td>
+                  <Td right mono>{formatAmount(r.valuation)}</Td>
+                  <Td right mono>{formatAmount(r.amount)}</Td>
+                  <Td>
+                    {r.difference === 0 ? (
+                      <span className="text-gray-400">—</span>
+                    ) : (
+                      <span className="text-amber-800">
+                        {r.countedReason}
+                      </span>
+                    )}
+                  </Td>
+                  <Td>
+                    <button
+                      onClick={() => withdraw(r)}
+                      className="text-xs text-red-600 hover:underline"
+                    >
+                      Withdraw
+                    </button>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Note>
+        A closing entry is dated the period end and carried back out on the
+        following day, because goods unsold on the last day are a cost of the
+        period that finally sells them. A Profit &amp; Loss that spans both the
+        closing and its reversal therefore shows neither — read the statement
+        up to the date you closed.
+      </Note>
     </div>
   );
 }

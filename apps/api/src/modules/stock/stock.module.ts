@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 
 import { PrismaModule } from '../../database/prisma.module';
+import { AccountingModule } from '../accounting/accounting.module';
+import { StockClosingService } from './stock-closing.service';
 import { StockController } from './stock.controller';
 import { StockDocumentsService } from './stock-documents.service';
 import { StockReportsService } from './stock-reports.service';
@@ -17,13 +19,14 @@ import { WarehousesService } from './warehouses.service';
  * moves stock; the controller is new in Phase 3.
  */
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, AccountingModule],
   controllers: [StockController],
   providers: [
     StockService,
     WarehousesService,
     StockDocumentsService,
     StockReportsService,
+    StockClosingService,
   ],
   exports: [StockService, WarehousesService],
 })

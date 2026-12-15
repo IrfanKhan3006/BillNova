@@ -223,6 +223,38 @@ export const DEFAULT_LEDGERS: readonly Ledger[] = [
     reserved: true,
   },
   {
+    /**
+     * Closing stock, on the credit side of the Trading Account.
+     *
+     * INCOME nature, which looks odd next to "Stock-in-Hand" until you see
+     * what it is for: it is not income, it is the *reversal* of purchases
+     * that have not yet been sold. On a nature-driven P&L a credit of INCOME
+     * nature is exactly the right arithmetic -- gross profit rises by the
+     * value of unsold goods -- and it keeps the Purchase Account showing the
+     * year's gross purchases, which is what a CA will ask to see. Crediting
+     * PURCHASES directly would give the same profit and lose that.
+     */
+    code: 'CLOSING_STOCK',
+    name: 'Closing Stock',
+    group: 'DIRECT_INCOME',
+    nature: 'INCOME',
+    reserved: true,
+  },
+  {
+    /**
+     * Last period's closing stock, charged to this one.
+     *
+     * The mirror of the above, and the reason the entry is reversed rather
+     * than left standing: goods on the shelf on 31 March are a cost of the
+     * year in which they are sold, not of the year in which they were bought.
+     */
+    code: 'OPENING_STOCK',
+    name: 'Opening Stock',
+    group: 'DIRECT_EXPENSES',
+    nature: 'EXPENSE',
+    reserved: true,
+  },
+  {
     code: 'PURCHASE_RETURN',
     name: 'Purchase Return',
     group: 'DIRECT_EXPENSES',

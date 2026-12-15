@@ -93,7 +93,11 @@ export type DocumentType =
   | 'DEBIT_NOTE'
   | 'EXPENSE'
   | 'CHEQUE_CLEARED'
-  | 'CHEQUE_BOUNCED';
+  | 'CHEQUE_BOUNCED'
+  /** Period-end stock, brought onto the Balance Sheet. Roadmap R9. */
+  | 'CLOSING_STOCK'
+  /** The same stock, charged back to the new period as it opens. */
+  | 'OPENING_STOCK';
 
 /** Tally's voucher taxonomy, which Indian users expect to see in a Day Book. */
 export type VoucherType =

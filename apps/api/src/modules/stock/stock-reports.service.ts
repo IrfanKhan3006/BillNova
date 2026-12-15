@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   ageStock,
+  endOfUtcDay,
   batchesOnHand,
   expiryBuckets,
   slowMoving,
@@ -82,7 +83,9 @@ export class StockReportsService {
     options: { method?: 'FIFO' | 'WEIGHTED_AVERAGE'; asOn?: string } = {},
   ) {
     const method = options.method === 'WEIGHTED_AVERAGE' ? 'WEIGHTED_AVERAGE' : 'FIFO';
-    const asOn = options.asOn ? new Date(options.asOn) : undefined;
+    // End of day, not midnight: see `endOfUtcDay`. A valuation as at a date
+    // must include that date's own movements.
+    const asOn = options.asOn ? endOfUtcDay(new Date(options.asOn)) : undefined;
 
     const [products, byProduct] = await Promise.all([
       this.stockableProducts(tenantId),
@@ -182,7 +185,7 @@ export class StockReportsService {
    * every phone charger under "No expiry" is a report nobody reads twice.
    */
   async expiry(tenantId: string, asOn?: string) {
-    const when = asOn ? new Date(asOn) : new Date();
+    const when = asOn ? endOfUtcDay(new Date(asOn)) : new Date();
 
     const [products, byProduct] = await Promise.all([
       this.stockableProducts(tenantId),
@@ -251,7 +254,7 @@ export class StockReportsService {
     tenantId: string,
     options: { asOn?: string; beyondDays?: number; bands?: number[] } = {},
   ) {
-    const when = options.asOn ? new Date(options.asOn) : new Date();
+    const when = options.asOn ? endOfUtcDay(new Date(options.asOn)) : new Date();
     const beyondDays = options.beyondDays ?? 90;
     const bands = options.bands?.length ? options.bands : [30, 60, 90, 180];
 
