@@ -710,7 +710,7 @@ That is now **five defects in three phases of the same shape — a column or fla
 1. ~~**Expense UI**~~ **Done 14 Dec** — `/expenses`, with the input-credit question asked in rupees. ~~An **edit path is still missing**~~ **Done 15 Dec** — `PATCH /expenses/:id` reverses and re-posts rather than patching, and the screen says which of the two happened.
 2. ~~**ITC eligibility on purchase bills.**~~ **Done 14 Dec** — see workstream 2.
 3. ~~**Banking, beyond the master.**~~ **Done 14–15 Dec** — payment routing to a chosen account, CSV statement import, reconciliation against the bank's own printed closing balance, the cheque/PDC lifecycle, and `/banking`.
-4. ~~**Stock documents**~~ **Done 15 Dec** — batch/serial/expiry are written by every document that moves stock, with warehouses, transfers, adjustments, stock journals, FEFO allocation, valuation, expiry and reorder reports, and `/stock`. **Stock ageing is still to come**, and closing stock (R9) still blocks valuation reaching the P&L.
+4. ~~**Stock documents**~~ **Done 15 Dec** — batch/serial/expiry are written by every document that moves stock, with warehouses, transfers, adjustments, stock journals, FEFO allocation, valuation, expiry, reorder and ~~ageing~~ **ageing (15 Dec)** reports, and `/stock`. Closing stock (R9) still blocks valuation reaching the P&L.
 5. ~~**Cost centres and budgets.**~~ **Done 15 Dec** — `CostCentre` master, `Budget` per period, the picker on the expense form, and `/cost-centres` with its performance and budget reports. The estimate below held: much cheaper than the plan assumed, and worth correcting here: this document said they "attach here as dimensions on `JournalLine` plus a budget table", and the Phase 3 baseline above warned that meant migrating the one table Phase 1 made append-only. **It does not.** `costCentre String?` is already on `JournalLine` in both the engine type and the Prisma model, added in Phase 1 "so the shape does not change later". So the remaining work is a `CostCentre` master, a picker, and grouping in the reports — no migration of `journal_lines` at all.
 
 ### Cost centres: two things dev caught
@@ -746,6 +746,45 @@ the gate — a typo becomes a 400, not a row in a report nobody can trace — wh
 is exactly why the expense form feeds its picker from `GET /cost-centres`
 instead of taking free text. A refusal the user could not have avoided is a
 defect in the screen, not in the rule.
+
+### Ageing: the age of stock is the age of the layers that are left
+
+The report that nearly shipped ages a product by the date it last moved. It is
+the common shortcut and it answers a different question: a line bought every
+week for three years is called three days old, and a dead line becomes "fresh"
+the moment anyone touches it. The only honest source is the FIFO layer walk
+the valuation already does — what remains unconsumed, and when *that* arrived.
+So `ageStock` takes `valueStock(movements).layers` rather than movements, which
+also means ageing and valuation can never disagree about what is on hand. Dev
+confirms it: both report ₹1,32,440, and the bands sum to it.
+
+**Opening balances have no age, and dev said so loudly.** The first run on dev
+reported 419 shirts as **9,845 days old** with an average age of 6,664 days.
+Nothing was wrong with the arithmetic: the tenant's pre-ledger stock came
+across as one `OPENING` movement dated 2000-01-01, which `seed-stock-opening.cjs`
+chose so that as-on-date stock would include it. That date is a placeholder,
+the service seeder uses the day it ran instead, and neither is when the goods
+arrived — an arrival date is simply not recoverable from a counter.
+
+Opening stock is now its own band, outside the oldest and average figures,
+exactly as `expiryBuckets` keeps undated lots in their own bucket rather than
+inventing an expiry. It is still counted in the quantity and value totals, so
+the report continues to tie, and it still counts as *stuck*: stock that
+predates the ledger and is still on the shelf is at least that old, even
+though how much older is unknown. The screen says which part of the headline
+is a measurement and which is a floor.
+
+**Ranked by value stuck, not by age.** Four hundred two-rupee screws that have
+sat for a year are a tidy shelf; one machine at four lakh is working capital a
+business can feel, and a buyer with an afternoon spends it on the second.
+`oldestDays` is reported but never ranked on — it is a fact about one
+forgotten unit, and it can sit still for a year while the real position
+improves. `averageDays` is weighted by quantity for the same reason.
+
+Verified on dev with back-dated receipts: a purchase 45 days old lands in
+31–60 at its own cost, one 120 days old in 91–180, `oldestDays` reads 120, the
+quantity-weighted average reads 7 against 200 units received the same day, and
+`beyondDays=31` picks up all three.
 
 ### Phase 4 — Enterprise and breadth · ~24+ weeks
 Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, follow-ups, statements, WhatsApp and email automation); approval workflows; document management; notification centre; backup and restore; public API. Manufacturing and BOM last — least demand in the current tenant mix, highest cost, and blocked on fractional quantities anyway.

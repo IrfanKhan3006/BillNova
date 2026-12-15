@@ -631,7 +631,7 @@ export interface ValuationResult {
   /** Value divided by quantity; zero when nothing is on hand. */
   rate: Decimal;
   /** What remains unconsumed, oldest first. FIFO only. */
-  layers: { date: Date; quantity: Decimal; rate: Decimal }[];
+  layers: StockLayer[];
 }
 
 /**
@@ -657,7 +657,11 @@ export interface ValuationResult {
  * produce a number would take the whole Balance Sheet down with it.
  */
 export function valueStock(
-  movements: Pick<StockMovement, 'quantity' | 'rate' | 'date'>[],
+  // `type` is optional, and only to mark opening layers. A caller that leaves
+  // it out gets the same valuation it always did.
+  movements: (Pick<StockMovement, 'quantity' | 'rate' | 'date'> & {
+    type?: StockMovementType;
+  })[],
   method: ValuationMethod = 'FIFO',
 ): ValuationResult {
   const qty = onHand(movements);
@@ -684,7 +688,12 @@ export function valueStock(
     if (m.quantity.isZero()) continue;
 
     if (m.quantity.isPositive()) {
-      layers.push({ date: m.date, quantity: m.quantity, rate: m.rate });
+      layers.push({
+        date: m.date,
+        quantity: m.quantity,
+        rate: m.rate,
+        ...(m.type === 'OPENING' ? { opening: true } : {}),
+      });
       lastRate = m.rate;
       continue;
     }
@@ -758,4 +767,239 @@ export function reorderStatus(args: {
       : shortBy;
 
   return { needsReorder, shortBy, suggestedOrder };
+}
+
+/* ===================================================================== */
+/* Ageing                                                                 */
+/* ===================================================================== */
+
+/** One age band of the stock on hand. */
+export interface AgeingBucket {
+  label: string;
+  /** Inclusive lower bound in days. */
+  fromDays: number;
+  /** Inclusive upper bound in days; null on the open-ended oldest band. */
+  toDays: number | null;
+  quantity: Decimal;
+  value: Decimal;
+  layers: StockLayer[];
+}
+
+/** An unconsumed receipt layer: what is left of one arrival of stock. */
+export interface StockLayer {
+  date: Date;
+  quantity: Decimal;
+  rate: Decimal;
+  /**
+   * True when the layer came from an OPENING movement, whose date is a
+   * placeholder rather than the day the stock arrived. Carried because
+   * ageing cannot honestly treat it as a receipt date -- see `ageStock`.
+   */
+  opening?: boolean;
+}
+
+export interface AgeingResult {
+  asOn: Date;
+  quantity: Decimal;
+  value: Decimal;
+  buckets: AgeingBucket[];
+  /**
+   * Stock whose age is not knowable: it came from an opening balance, which
+   * carries a placeholder date rather than the day it arrived. Reported, not
+   * guessed at and not dropped.
+   */
+  opening: { quantity: Decimal; value: Decimal };
+  /**
+   * Age in days of the oldest thing still on hand, or null when nothing is.
+   * The single figure a buyer actually asks for.
+   */
+  oldestDays: number | null;
+  /**
+   * Weighted average age in days, which is the figure that moves when a
+   * business fixes its purchasing. `oldestDays` can sit still for a year
+   * because of one forgotten unit; this one does not.
+   */
+  averageDays: number | null;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long the stock on hand has been sitting.
+ *
+ * THE AGE OF STOCK IS THE AGE OF THE LAYERS THAT ARE LEFT, not the age of the
+ * product and not the date of its last movement. A product bought weekly for
+ * three years is not three years old: under FIFO the early arrivals were sold
+ * long ago, and what remains is recent. The only honest source for ageing is
+ * therefore the same FIFO layer walk the valuation uses -- which is why this
+ * takes `valueStock(movements).layers` rather than movements, and why ageing
+ * and valuation can never disagree about what is on hand.
+ *
+ * A last-movement-date report, which is the common shortcut, would call that
+ * same product three days old on the day a single unit arrived, and would
+ * call a dead line "fresh" the moment anyone touched it. It answers a
+ * different question and is usually read as if it answered this one.
+ *
+ * OPENING STOCK HAS NO AGE, AND SAYING OTHERWISE IS A LIE THE REPORT TELLS
+ * FOR YOU. A product that predates the stock ledger has one OPENING movement
+ * standing in for its whole pre-ledger history, and that movement's date is a
+ * placeholder -- the seeding script used 2000-01-01 so that as-on-date stock
+ * would include it, and the service seeder uses the day it ran. Neither is
+ * when the goods arrived, and the arrival date is simply not recoverable from
+ * a counter. Dev showed what happens if you age it anyway: 419 shirts
+ * reported as 9,845 days old, an average age of 6,664 days, and a report no
+ * one would read twice.
+ *
+ * So opening layers are reported in their own band, outside the day figures,
+ * exactly as `expiryBuckets` keeps undated lots in their own bucket rather
+ * than inventing an expiry for them. They are still counted in the quantity
+ * and value totals, so this report continues to tie to the valuation.
+ *
+ * THE NEGATIVE BAND. If more was issued than was ever received, `valueStock`
+ * carries the excess as a negative layer rather than throwing. That layer is
+ * banded here like any other, by the date of the issue that created it, so
+ * the quantities on this report still sum to the quantity on the stock
+ * report. Dropping it would make two reports disagree about the same
+ * product, which is worse than showing an awkward negative.
+ */
+export function ageStock(
+  layers: StockLayer[],
+  asOn: Date = new Date(),
+  thresholds: number[] = [30, 60, 90, 180],
+): AgeingResult {
+  const start = new Date(asOn);
+  start.setHours(23, 59, 59, 999);
+
+  const bands = [...thresholds].sort((a, b) => a - b);
+
+  const buckets: AgeingBucket[] = [];
+  let lower = 0;
+  for (const t of bands) {
+    buckets.push({
+      label: `${lower}–${t} days`,
+      fromDays: lower,
+      toDays: t,
+      quantity: ZERO_QTY,
+      value: toAmount(0),
+      layers: [],
+    });
+    lower = t + 1;
+  }
+  buckets.push({
+    label: `Over ${bands[bands.length - 1]} days`,
+    fromDays: lower,
+    toDays: null,
+    quantity: ZERO_QTY,
+    value: toAmount(0),
+    layers: [],
+  });
+  // Last, and outside the day scale: its `fromDays` is the open-ended band's
+  // own, so a caller asking "what has sat beyond 90 days" counts it in --
+  // stock that predates the ledger and is still here is at least that old,
+  // even though exactly how old is unknown.
+  const openingBucket: AgeingBucket = {
+    label: 'Opening stock (age unknown)',
+    fromDays: lower,
+    toDays: null,
+    quantity: ZERO_QTY,
+    value: toAmount(0),
+    layers: [],
+  };
+  buckets.push(openingBucket);
+
+  const put = (bucket: AgeingBucket, layer: StockLayer) => {
+    bucket.layers.push(layer);
+    bucket.quantity = sumQuantities([bucket.quantity, layer.quantity]);
+    bucket.value = toAmount(bucket.value.plus(multiply(layer.quantity, layer.rate)));
+  };
+
+  let oldestDays: number | null = null;
+  // Weighted on absolute quantity: a negative layer should pull the average
+  // towards its own age, not subtract age from the rest.
+  let weightedDays = money(0);
+  let weight = money(0);
+
+  for (const layer of layers) {
+    if (layer.quantity.isZero()) continue;
+
+    if (layer.opening) {
+      put(openingBucket, layer);
+      continue;
+    }
+
+    // Stock received after `asOn` is not on hand yet, and giving it a
+    // negative age would put it in the freshest band as though it were.
+    const days = Math.max(
+      0,
+      Math.floor((start.getTime() - layer.date.getTime()) / DAY_MS),
+    );
+
+    const bucket =
+      buckets.find((b) => b.toDays !== null && days <= b.toDays) ??
+      // The open-ended band, not the opening band, which is last.
+      buckets[buckets.length - 2];
+    put(bucket, layer);
+
+    if (oldestDays === null || days > oldestDays) oldestDays = days;
+
+    const abs = layer.quantity.abs();
+    weightedDays = weightedDays.plus(abs.times(days));
+    weight = weight.plus(abs);
+  }
+
+  const quantity = sumQuantities(layers.map((l) => l.quantity));
+  const value = layers.reduce<Decimal>(
+    (acc, l) => acc.plus(multiply(l.quantity, l.rate)),
+    toAmount(0),
+  );
+
+  return {
+    asOn: start,
+    quantity,
+    value: toAmount(value),
+    buckets,
+    opening: {
+      quantity: openingBucket.quantity,
+      value: openingBucket.value,
+    },
+    oldestDays,
+    averageDays: weight.isZero()
+      ? null
+      : Math.round(Number(weightedDays.dividedBy(weight))),
+  };
+}
+
+/**
+ * The slowest-moving stock first.
+ *
+ * Ranked on the value sitting beyond `beyondDays`, not on age alone: 400
+ * units of a 2-rupee part that have sat for a year are a tidier shelf, and
+ * one machine at 4 lakh that has sat for a year is working capital a business
+ * can feel. A buyer with an afternoon spends it on the second.
+ */
+export function slowMoving(
+  products: { productId: string; ageing: AgeingResult }[],
+  beyondDays = 90,
+): {
+  productId: string;
+  quantity: Decimal;
+  value: Decimal;
+  oldestDays: number | null;
+  averageDays: number | null;
+}[] {
+  return products
+    .map((p) => {
+      const stale = p.ageing.buckets.filter((b) => b.fromDays >= beyondDays);
+      return {
+        productId: p.productId,
+        quantity: sumQuantities(stale.map((b) => b.quantity)),
+        value: toAmount(
+          stale.reduce<Decimal>((acc, b) => acc.plus(b.value), toAmount(0)),
+        ),
+        oldestDays: p.ageing.oldestDays,
+        averageDays: p.ageing.averageDays,
+      };
+    })
+    .filter((r) => !r.quantity.isZero())
+    .sort((a, b) => Number(b.value.minus(a.value)));
 }

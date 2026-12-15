@@ -112,6 +112,36 @@ export class StockController {
     return this.reports.expiry(user.tenantId, asOn);
   }
 
+  @Get('ageing')
+  @ApiOperation({
+    summary: 'How long the stock on hand has been sitting, and what is stuck',
+  })
+  async ageing(
+    @CurrentUser() user: { tenantId: string },
+    @Query('asOn') asOn?: string,
+    @Query('beyondDays') beyondDays?: string,
+    @Query('bands') bands?: string,
+  ) {
+    return this.reports.ageing(user.tenantId, {
+      asOn,
+      ...(beyondDays && Number.isFinite(Number(beyondDays))
+        ? { beyondDays: Number(beyondDays) }
+        : {}),
+      // Comma-separated, so a tenant that thinks in fortnights can ask for
+      // fortnights without a new endpoint. Nonsense is dropped rather than
+      // refused: an unreadable band list should give the default report, not
+      // a 400 in the middle of a page of figures.
+      ...(bands
+        ? {
+            bands: bands
+              .split(',')
+              .map((b) => Number(b.trim()))
+              .filter((b) => Number.isFinite(b) && b > 0),
+          }
+        : {}),
+    });
+  }
+
   @Get('reorder')
   @ApiOperation({ summary: 'What needs reordering, counting what is on order' })
   async reorder(@CurrentUser() user: { tenantId: string }) {

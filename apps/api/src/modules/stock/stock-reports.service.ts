@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import {
+  ageStock,
   batchesOnHand,
   expiryBuckets,
+  slowMoving,
   reorderStatus,
   toAmount,
   toQuantity,
@@ -227,6 +229,134 @@ export class StockReportsService {
           : 'Expired stock is already a loss, and in a regulated trade a ' +
             'liability. It is listed separately from stock that is merely ' +
             'close to expiring.',
+    };
+  }
+
+  /**
+   * How long the stock on hand has been sitting, and what the slow part of it
+   * is worth.
+   *
+   * Derived from the same FIFO layers as the valuation -- deliberately, so
+   * that the two reports can never disagree about what is on hand. The
+   * tempting shortcut, ageing by `max(date)` of a product's movements, answers
+   * a different question: it calls a line bought weekly for three years three
+   * days old, and calls a dead line fresh the moment anyone touches it.
+   *
+   * The bands are returned per product and summed across the tenant, and
+   * `slowMoving` ranks products by the *value* stuck beyond the threshold
+   * rather than by age, because that is the figure a buyer can act on in an
+   * afternoon.
+   */
+  async ageing(
+    tenantId: string,
+    options: { asOn?: string; beyondDays?: number; bands?: number[] } = {},
+  ) {
+    const when = options.asOn ? new Date(options.asOn) : new Date();
+    const beyondDays = options.beyondDays ?? 90;
+    const bands = options.bands?.length ? options.bands : [30, 60, 90, 180];
+
+    const [products, byProduct] = await Promise.all([
+      this.stockableProducts(tenantId),
+      // Movements after the as-on date are excluded rather than aged to zero:
+      // asking what stock looked like on 31 March must not be answered with
+      // April's purchases sitting in the freshest band.
+      this.movementsByProduct(tenantId, when),
+    ]);
+
+    const aged = products.map((p) => ({
+      product: p,
+      ageing: ageStock(
+        valueStock(byProduct.get(p.id) ?? [], 'FIFO').layers,
+        when,
+        bands,
+      ),
+    }));
+
+    const rows = aged
+      .map(({ product, ageing }) => ({
+        productId: product.id,
+        product: product.name,
+        sku: product.sku,
+        unit: product.unit,
+        quantity: Number(ageing.quantity),
+        value: Number(ageing.value),
+        oldestDays: ageing.oldestDays,
+        averageDays: ageing.averageDays,
+        openingQuantity: Number(ageing.opening.quantity),
+        openingValue: Number(ageing.opening.value),
+        buckets: ageing.buckets.map((b) => ({
+          label: b.label,
+          fromDays: b.fromDays,
+          toDays: b.toDays,
+          quantity: Number(b.quantity),
+          value: Number(b.value),
+        })),
+      }))
+      .filter((r) => r.quantity !== 0 || r.value !== 0);
+
+    // Totals per band across the tenant, in the same order as a row's own
+    // bands, so the summary and the detail line up column for column.
+    const totals = (rows[0]?.buckets ?? []).map((b, i) => ({
+      label: b.label,
+      fromDays: b.fromDays,
+      toDays: b.toDays,
+      quantity: Number(
+        rows.reduce((t, r) => t + r.buckets[i].quantity, 0).toFixed(4),
+      ),
+      value: Number(rows.reduce((t, r) => t + r.buckets[i].value, 0).toFixed(2)),
+    }));
+
+    const slow = slowMoving(
+      aged.map(({ product, ageing }) => ({ productId: product.id, ageing })),
+      beyondDays,
+    ).map((r) => {
+      const product = products.find((p) => p.id === r.productId)!;
+      return {
+        productId: r.productId,
+        product: product.name,
+        unit: product.unit,
+        quantity: Number(r.quantity),
+        value: Number(r.value),
+        oldestDays: r.oldestDays,
+        averageDays: r.averageDays,
+      };
+    });
+
+    const totalValue = Number(rows.reduce((t, r) => t + r.value, 0).toFixed(2));
+    const openingValue = Number(
+      rows.reduce((t, r) => t + r.openingValue, 0).toFixed(2),
+    );
+    const stuckValue = Number(slow.reduce((t, r) => t + r.value, 0).toFixed(2));
+
+    return {
+      asOn: when,
+      beyondDays,
+      rows,
+      totals,
+      slowMoving: slow,
+      totalValue,
+      stuckValue,
+      /**
+       * How much of the stuck figure is stock whose age is not knowable
+       * because it came from an opening balance. Stated so the headline is
+       * not read as a measurement when part of it is a floor.
+       */
+      openingValue,
+      /** What share of the stock value has sat beyond the threshold. */
+      stuckPct:
+        totalValue > 0
+          ? Number(((stuckValue / totalValue) * 100).toFixed(1))
+          : null,
+      note:
+        'Aged on the receipt date of the stock still unsold, under FIFO -- ' +
+        'not on the date a product last moved. A product bought every week ' +
+        'for three years is not three years old; what is left of it is ' +
+        'recent, and that is what this reports.' +
+        (openingValue > 0
+          ? ' Stock carried over from before the stock ledger existed has no ' +
+            'knowable arrival date, so it is banded separately rather than ' +
+            'given an age it cannot have.'
+          : ''),
     };
   }
 

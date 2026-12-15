@@ -24,6 +24,11 @@
  * 4. Every stock document says on its face that it has not reached the
  *    accounts. A user who writes off 50,000 of damaged goods will reasonably
  *    assume the P&L knows, and it does not yet.
+ *
+ * 5. Ageing leads with the value stuck, not with the oldest item. "Your
+ *    oldest stock is 400 days old" is a fact about one forgotten unit;
+ *    "2.4 lakh has sat for over 90 days" is working capital, and it is the
+ *    one of the two a buyer can act on.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -35,6 +40,7 @@ const TABS = [
   { id: 'valuation', label: 'Valuation' },
   { id: 'lots', label: 'Batches' },
   { id: 'expiry', label: 'Expiry' },
+  { id: 'ageing', label: 'Ageing' },
   { id: 'reorder', label: 'Reorder' },
   { id: 'warehouses', label: 'Warehouses' },
   { id: 'documents', label: 'Transfers & adjustments' },
@@ -80,6 +86,7 @@ export default function StockPage() {
         {tab === 'valuation' && <ValuationTab />}
         {tab === 'lots' && <LotsTab />}
         {tab === 'expiry' && <ExpiryTab />}
+        {tab === 'ageing' && <AgeingTab />}
         {tab === 'reorder' && <ReorderTab />}
         {tab === 'warehouses' && <WarehousesTab />}
         {tab === 'documents' && <DocumentsTab />}
@@ -334,6 +341,273 @@ function ExpiryTab() {
       ))}
 
       <Note>{data.note}</Note>
+    </div>
+  );
+}
+
+/* ─── Ageing ──────────────────────────────────────────────────────────── */
+
+function AgeingTab() {
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [beyondDays, setBeyondDays] = useState(90);
+  const [asOn, setAsOn] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    setData(null);
+    try {
+      setData(
+        await api.get('/stock/ageing', {
+          beyondDays: String(beyondDays),
+          ...(asOn ? { asOn } : {}),
+        }),
+      );
+    } catch (e: any) {
+      setError(e?.message || 'Could not load the ageing report.');
+    } finally {
+      setLoading(false);
+    }
+  }, [beyondDays, asOn]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (error) return <Err>{error}</Err>;
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-end gap-3 mb-4">
+        <Field label="Count as stuck beyond">
+          <select
+            value={beyondDays}
+            onChange={(e) => setBeyondDays(Number(e.target.value))}
+            className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
+          >
+            {[31, 61, 91, 181].map((d) => (
+              <option key={d} value={d}>
+                {d - 1} days
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="As on">
+          <input
+            type="date"
+            value={asOn}
+            onChange={(e) => setAsOn(e.target.value)}
+            className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
+          />
+        </Field>
+      </div>
+
+      {loading && <Loading />}
+
+      {data && data.rows.length === 0 && (
+        <Empty>
+          Nothing is on hand, so there is nothing to age. Stock appears here
+          once a purchase or an opening balance has been recorded.
+        </Empty>
+      )}
+
+      {data && data.rows.length > 0 && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <Figure label="Stock value" value={formatAmount(data.totalValue)} />
+            <Figure
+              label={`Sitting beyond ${data.beyondDays - 1} days`}
+              value={formatAmount(data.stuckValue)}
+              tone={data.stuckValue > 0 ? 'warn' : 'good'}
+              hint={
+                data.stuckPct === null
+                  ? undefined
+                  : `${data.stuckPct}% of what you hold`
+              }
+            />
+            <Figure
+              label="Products with stock stuck"
+              value={String(data.slowMoving.length)}
+            />
+            {data.openingValue > 0 ? (
+              <Figure
+                label="Of that, age unknown"
+                value={formatAmount(data.openingValue)}
+                hint="Carried over from before the stock ledger — no arrival date exists"
+              />
+            ) : (
+              <Figure
+                label="Products on hand"
+                value={String(data.rows.length)}
+              />
+            )}
+          </div>
+
+          <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white mb-6">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 text-gray-600">
+                <tr>
+                  <Th>Age of stock on hand</Th>
+                  <Th right>Quantity</Th>
+                  <Th right>Value</Th>
+                  <Th right>Share of value</Th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {data.totals.map((b: any) => {
+                  const share =
+                    data.totalValue > 0
+                      ? (num(b.value) / num(data.totalValue)) * 100
+                      : 0;
+                  return (
+                    <tr key={b.label}>
+                      <Td>
+                        <span
+                          className={
+                            b.fromDays >= data.beyondDays
+                              ? 'text-amber-800 font-medium'
+                              : ''
+                          }
+                        >
+                          {b.label}
+                        </span>
+                      </Td>
+                      <Td right mono>{b.quantity}</Td>
+                      <Td right mono>{formatAmount(b.value)}</Td>
+                      <Td right mono>{share.toFixed(1)}%</Td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {data.slowMoving.length > 0 && (
+            <>
+              <h2 className="text-sm font-semibold text-gray-900 mb-2">
+                Slowest moving first
+              </h2>
+              <p className="text-xs text-gray-500 mb-3">
+                Ranked by the value stuck beyond {data.beyondDays - 1} days, not
+                by age. Four hundred two-rupee screws that have sat for a year
+                are a tidy shelf; one machine at four lakh is working capital.
+              </p>
+              <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+                <table className="min-w-full text-sm">
+                  <thead className="bg-gray-50 text-gray-600">
+                    <tr>
+                      <Th>Product</Th>
+                      <Th right>Quantity stuck</Th>
+                      <Th right>Value stuck</Th>
+                      <Th right>Oldest</Th>
+                      <Th right>Average age</Th>
+                      <Th />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {data.slowMoving.map((r: any) => {
+                      const detail = data.rows.find(
+                        (x: any) => x.productId === r.productId,
+                      );
+                      return (
+                        <React.Fragment key={r.productId}>
+                          <tr className="hover:bg-gray-50">
+                            <Td>{r.product}</Td>
+                            <Td right mono>
+                              {r.quantity} {r.unit}
+                            </Td>
+                            <Td right mono>{formatAmount(r.value)}</Td>
+                            <Td right mono>
+                              {r.oldestDays === null ? (
+                                <span
+                                  className="text-gray-400"
+                                  title="All of this product's stock predates the stock ledger, so no arrival date exists to age it from."
+                                >
+                                  not known
+                                </span>
+                              ) : (
+                                `${r.oldestDays}d`
+                              )}
+                            </Td>
+                            <Td right mono>
+                              {r.averageDays === null ? (
+                                <span className="text-gray-400">—</span>
+                              ) : (
+                                `${r.averageDays}d`
+                              )}
+                            </Td>
+                            <Td>
+                              {detail && (
+                                <button
+                                  onClick={() =>
+                                    setOpen((o) =>
+                                      o === r.productId ? null : r.productId,
+                                    )
+                                  }
+                                  className="text-xs text-gray-700 hover:underline"
+                                >
+                                  {open === r.productId ? 'Hide bands' : 'Bands'}
+                                </button>
+                              )}
+                            </Td>
+                          </tr>
+                          {open === r.productId &&
+                            detail?.buckets
+                              .filter((b: any) => b.quantity !== 0)
+                              .map((b: any) => (
+                                <tr key={b.label} className="bg-gray-50">
+                                  <Td>
+                                    <span className="pl-6 text-gray-600">
+                                      {b.label}
+                                    </span>
+                                  </Td>
+                                  <Td right mono>{b.quantity}</Td>
+                                  <Td right mono>{formatAmount(b.value)}</Td>
+                                  <Td />
+                                  <Td />
+                                  <Td />
+                                </tr>
+                              ))}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {data.openingValue > 0 && (
+            <Note>
+              <strong>
+                {formatAmount(data.openingValue)} of this stock has no knowable
+                age.
+              </strong>{' '}
+              It came across as an opening balance when the stock ledger was
+              introduced, and an opening balance stands in for a whole
+              pre-ledger history — the date on it is a placeholder, not the day
+              the goods arrived. It is banded on its own and left out of the
+              oldest and average figures rather than being given an age it
+              cannot have. It is counted as stuck, because stock that predates
+              the ledger and is still on the shelf is at least that old.
+            </Note>
+          )}
+
+          {data.rows.some((r: any) => r.quantity < 0) && (
+            <Note tone="warn">
+              Some products show a negative quantity: more was issued than was
+              ever received. They are left on this report rather than dropped,
+              so its totals still agree with the valuation — but the cause is
+              usually a purchase that was never entered.
+            </Note>
+          )}
+
+          <Note>{data.note}</Note>
+        </>
+      )}
     </div>
   );
 }
