@@ -32,6 +32,7 @@ import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 import { StockService } from '../stock/stock.service';
 import { SubscriptionService } from '../subscription/subscription.service';
 import { BranchesService } from '../branches/branches.service';
+import { CurrencyService } from '../currency/currency.service';
 
 /**
  * Maps a computed line onto the `invoice_items` columns. `description` is
@@ -82,6 +83,7 @@ export class InvoicesService {
     private fiscalYears: FiscalYearService,
     private posting: PostingService,
     private branches: BranchesService,
+    private currency: CurrencyService,
   ) {}
 
   async list(
@@ -266,6 +268,14 @@ export class InvoicesService {
         branch: {
           select: { name: true, code: true, address: true, phone: true },
         },
+        // What the bill was agreed in, so the printed copy can show the
+        // customer their own figure next to the rupee one. Both: an Indian
+        // export bill is a rupee document for GST and a dollar document for
+        // the customer, and showing only one of them makes it wrong for
+        // somebody.
+        currency: true,
+        exchangeRate: true,
+        foreignTotal: true,
       },
     });
 
@@ -351,6 +361,13 @@ export class InvoicesService {
       // every tenant until they add their first.
       const branch = await this.branches.resolve(tenantId, data.branchId, tx);
 
+      // 0b3. The currency this bill is agreed in, and the rate it is recorded
+      // at. Resolved before the lines are costed, because the line amounts the
+      // caller sends are in that currency and every stored column is in
+      // rupees -- so the conversion has to happen before anything is summed,
+      // not after.
+      const fx = this.currency.resolveDocument(data);
+
       // 0c. Where the supply went, decided once. CGST+SGST versus IGST
       // follows from it, and so does the GSTR-1 table the sale lands in.
       // The supply type is settled below, once the lines are costed: only the
@@ -375,17 +392,47 @@ export class InvoicesService {
             )
           : items;
 
+      // The lines, in rupees.
+      //
+      // The caller sends prices in the document's currency -- USD 400 a unit
+      // on an export bill -- and every column this writes is in rupees. So the
+      // conversion happens HERE, per line rate, before anything is summed.
+      //
+      // Per line rate and not on the total, deliberately: `taxableValue` on
+      // each stored line is what the HSN summary of a GST return sums, and the
+      // house invariant is that a stored line's total always equals what the
+      // document total was built from. Converting the grand total instead
+      // would leave every line in dollars and the total in rupees, which is
+      // the exact failure the one-currency-per-column rule exists to prevent.
+      //
+      // A rupee document passes through untouched: `toBase` is a no-op for
+      // INR, but the map is skipped entirely so a domestic bill is not even
+      // reallocated.
+      const baseLines =
+        fx.currency === 'INR'
+          ? lines
+          : lines.map((item: any) => ({
+              ...item,
+              price: Number(
+                this.currency.toBase(
+                  item?.price ?? 0,
+                  fx.exchangeRate,
+                  fx.currency,
+                ),
+              ),
+            }));
+
       // 1. Calculations
       // Shared with every other document type, so an invoice, the sales order
       // it came from and a credit note against it all round identically.
-      const products = await loadProductMap(tx, tenantId, lines);
+      const products = await loadProductMap(tx, tenantId, baseLines);
 
       // A batch-tracked line saved with no batch number can never be traced
       // to a lot again -- the information existed only while someone was
       // looking at the goods. So this refuses the save rather than warning.
-      this.stock.assertTrackingSatisfied(products, lines);
+      this.stock.assertTrackingSatisfied(products, baseLines);
       const totals = computeDocumentTotals(
-        lines,
+        baseLines,
         (item) => products.get(String(item.productId || '')) || null,
         directDiscount,
         'salesPrice',
@@ -396,6 +443,35 @@ export class InvoicesService {
 
       const { subTotal, taxAmount, discountAmount, roundOff, totalAmount } =
         totals;
+
+      // The grand total in the document's currency, for the printed bill.
+      //
+      // Computed from the FOREIGN lines, not by converting `totalAmount` back.
+      // Dividing the rupee figure by the rate does not return what the
+      // customer agreed -- 1,000.00 at 3 goes to 3,000.00 and comes back as
+      // 999.99 -- and the figure on an export invoice has to be the figure in
+      // the contract.
+      //
+      // `subTotal + taxAmount` and not `totalAmount`: the engine rounds the
+      // rupee grand total to whole rupees, which is Indian invoicing
+      // convention and has no business being applied to a dollar figure. So
+      // the round-off exists on the rupee side only, which is correct -- it is
+      // a rupee convention -- and the two totals therefore differ by it.
+      const foreignTotals =
+        fx.currency === 'INR'
+          ? null
+          : computeDocumentTotals(
+              lines,
+              (item) => products.get(String(item.productId || '')) || null,
+              directDiscount,
+              'salesPrice',
+              gst.isInterState,
+            );
+      const foreignTotal = foreignTotals
+        ? Number(
+            sum(foreignTotals.subTotal, foreignTotals.taxAmount).toFixed(2),
+          )
+        : null;
       const processedItems = totals.items.map(toInvoiceItemData);
 
       // Stock leaves on the sale, but it is now recorded as an append-only
@@ -490,6 +566,10 @@ export class InvoicesService {
           createdById,
           customerId,
           branchId: branch?.id ?? null,
+          currency: fx.currency,
+          exchangeRate: fx.exchangeRate,
+          rateSource: fx.rateSource,
+          foreignTotal,
           invoiceNumber,
           date: invoiceDate,
           dueDate,

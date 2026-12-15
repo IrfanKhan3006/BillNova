@@ -255,6 +255,31 @@ export const DEFAULT_LEDGERS: readonly Ledger[] = [
     reserved: true,
   },
   {
+    /**
+     * Realised and unrealised exchange gains (roadmap Phase 4).
+     *
+     * INDIRECT_INCOME, not sales. A rupee that arrives because the rupee
+     * weakened between invoice and payment is not revenue: the sale was the
+     * invoice, the GST was charged on the invoice, and adding the difference
+     * to Sales would make the P&L disagree with a GSTR-1 already filed, for no
+     * visible reason. AS 11 / Ind AS 21 put it in the P&L as its own line, and
+     * its own line is what an auditor looks for.
+     */
+    code: 'EXCHANGE_GAIN',
+    name: 'Exchange Gain',
+    group: 'INDIRECT_INCOME',
+    nature: 'INCOME',
+    reserved: true,
+  },
+  {
+    /** The mirror of the above. See the note there. */
+    code: 'EXCHANGE_LOSS',
+    name: 'Exchange Loss',
+    group: 'INDIRECT_EXPENSES',
+    nature: 'EXPENSE',
+    reserved: true,
+  },
+  {
     code: 'PURCHASE_RETURN',
     name: 'Purchase Return',
     group: 'DIRECT_EXPENSES',

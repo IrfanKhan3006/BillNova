@@ -20,6 +20,7 @@ import {
 import { FiscalYearService } from '../fiscal-years/fiscal-year.service';
 
 import { InvoicesService } from '../invoices/invoices.service';
+import { CurrencyService } from '../currency/currency.service';
 
 @Injectable()
 export class PaymentsService {
@@ -29,6 +30,7 @@ export class PaymentsService {
     private fiscalYears: FiscalYearService,
     private posting: PostingService,
     private bankAccounts: BankAccountsService,
+    private currency: CurrencyService,
   ) {}
 
   async list(tenantId: string, customerId?: string) {
@@ -65,10 +67,40 @@ export class PaymentsService {
       referenceNo,
       notes,
       bankAccountId,
+      /**
+       * For a receipt against a foreign-currency bill: what the customer
+       * actually remitted, in the bill's currency, and the rate on the day it
+       * arrived. `amount` -- the rupees that come off the receivable -- is
+       * DERIVED from these at the bill's own rate, not sent, because the two
+       * would then be able to disagree and the ledger would follow whichever
+       * the code happened to read.
+       */
+      foreignAmount,
+      exchangeRate: settlementRate,
+      rateSource,
     } = data;
 
-    if (amount <= 0) {
+    const isForeignReceipt =
+      foreignAmount !== undefined && foreignAmount !== null;
+
+    if (!isForeignReceipt && amount <= 0) {
       throw new BadRequestException('The payment amount must be greater than 0.');
+    }
+    if (isForeignReceipt && Number(foreignAmount) <= 0) {
+      throw new BadRequestException(
+        'The amount received must be greater than 0.',
+      );
+    }
+    if (isForeignReceipt && !invoiceId) {
+      // An exchange difference is the gap between the rate a document was
+      // booked at and the rate the money came in at. An on-account receipt has
+      // no document, so there is no booked rate to compare with and no honest
+      // figure to post. Refused rather than guessed.
+      throw new BadRequestException(
+        'A receipt in a foreign currency has to be applied to a particular ' +
+          'bill: the exchange difference is measured against the rate that ' +
+          'bill was recorded at, and an on-account receipt has no such rate.',
+      );
     }
 
     // A receipt moves money and changes a bill's outstanding balance, so it is
@@ -99,6 +131,12 @@ export class PaymentsService {
     return this.prisma.$transaction(async (tx) => {
       let convertedInvoice: any = null;
 
+      // The exchange difference, and the rupee figure that comes off the
+      // receivable. Both null for a rupee receipt, which is every receipt
+      // today.
+      let fx: ReturnType<CurrencyService['settle']> | null = null;
+      let settledAmount = amount;
+
       // 1. If invoiceId is provided, apply to invoice
       if (invoiceId) {
         const invoice = await tx.invoice.findFirst({
@@ -109,7 +147,41 @@ export class PaymentsService {
           throw new NotFoundException('Invoice not found.');
         }
 
-        const newAmountPaid = sum(invoice.amountPaid, amount);
+        if (isForeignReceipt) {
+          if (invoice.currency === 'INR') {
+            throw new BadRequestException(
+              `${invoice.invoiceNumber} is a rupee bill, so a receipt ` +
+                'against it is in rupees. Send the amount, not a foreign ' +
+                'amount and a rate.',
+            );
+          }
+
+          fx = this.currency.settle({
+            currency: invoice.currency,
+            foreignAmount,
+            // The rate the receivable is carried at. This is the whole
+            // reason the column exists on the invoice.
+            documentRate: invoice.exchangeRate,
+            settlementRate,
+            direction: 'RECEIVABLE',
+          });
+
+          // What comes off the bill: the remittance at the BILL's rate, so
+          // USD 400 of a USD 1,000 bill clears exactly 40% of it however the
+          // rate has moved. Clearing it at today's rate instead is how a
+          // fully-paid export bill ends up showing a few hundred rupees
+          // outstanding forever.
+          settledAmount = Number(fx.baseSettled);
+        } else if (invoice.currency !== 'INR') {
+          throw new BadRequestException(
+            `${invoice.invoiceNumber} is in ${invoice.currency}. Send the ` +
+              'amount received in that currency and the rate on the day it ' +
+              'arrived — a rupee figure alone cannot say what the exchange ' +
+              'difference was.',
+          );
+        }
+
+        const newAmountPaid = sum(invoice.amountPaid, settledAmount);
         const newAmountDue = atLeastZero(
           subtract(invoice.totalAmount, newAmountPaid),
         );
@@ -146,10 +218,15 @@ export class PaymentsService {
       }
 
       // 2. Reduce Customer Outstanding Balance
+      //
+      // By `settledAmount`, the bill's own rate, not by what hit the bank. The
+      // customer owed rupees at the rate their bill was booked at; the
+      // exchange difference is ours, not theirs, and decrementing their
+      // balance by it would make a fully-settled customer show a credit.
       await tx.customer.update({
         where: { id: customerId },
         data: {
-          outstandingBalance: { decrement: amount },
+          outstandingBalance: { decrement: settledAmount },
         },
       });
 
@@ -159,12 +236,25 @@ export class PaymentsService {
           tenantId,
           customerId,
           invoiceId: invoiceId || null,
-          amount,
+          amount: settledAmount,
           date: date ? new Date(date) : new Date(),
           method: method || 'CASH',
           referenceNo: referenceNo || null,
           notes: notes || null,
           bankAccountId: resolvedBankAccountId,
+          ...(fx
+            ? {
+                currency: fx.currency,
+                exchangeRate: fx.settlementRate,
+                rateSource: this.currency.resolveDocument({
+                  currency: fx.currency,
+                  exchangeRate: fx.settlementRate,
+                  rateSource,
+                }).rateSource,
+                foreignAmount: fx.foreignAmount,
+                exchangeDiff: fx.exchangeDiff,
+              }
+            : {}),
         },
         // The account's ledger code comes back with the row so the posting
         // document can name it. Included rather than looked up again because
@@ -182,9 +272,17 @@ export class PaymentsService {
       // Posted even when the receipt is not against a particular bill: an
       // on-account payment still moved money and still reduces what the
       // customer owes.
+      // A foreign receipt carries two more lines: the bank gets what actually
+      // arrived and the difference goes to Exchange Gain or Exchange Loss, in
+      // the same voucher. See the note on the PAYMENT_RECEIVED rule for why it
+      // is one voucher and not two, and why the gain and the loss are separate
+      // non-negative fields rather than one signed one.
       await this.posting.postDocumentSoftly(tx, {
         tenantId,
-        doc: receiptDoc(payment, paymentVoucherNumber('RV', payment.id)),
+        doc: receiptDoc(payment, paymentVoucherNumber('RV', payment.id), {
+          exchangeGain: fx?.exchangeGain,
+          exchangeLoss: fx?.exchangeLoss,
+        }),
         strict: await this.posting.isStrict(tx, tenantId),
       });
 

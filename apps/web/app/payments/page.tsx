@@ -46,6 +46,10 @@ interface Invoice {
   totalAmount: number;
   amountDue: number;
   status: string;
+  /** Foreign currency (roadmap Phase 4). 'INR' on almost every bill. */
+  currency?: string | null;
+  exchangeRate?: number | string | null;
+  foreignTotal?: number | string | null;
 }
 
 export default function PaymentsPage() {
@@ -69,6 +73,13 @@ export default function PaymentsPage() {
     method: 'CASH',
     referenceNo: '',
     notes: '',
+    // Used only when the bill being settled is in a foreign currency. Strings,
+    // because they come straight off number inputs and an empty box is '' and
+    // not 0 -- a rate of 0 is refused by the server, and it should be, so the
+    // form must be able to tell "not entered" from "entered as zero".
+    foreignAmount: '' as string,
+    exchangeRate: '' as string,
+    rateSource: 'BANK' as string,
   });
 
   const loadData = async (catFilter = '') => {
@@ -109,6 +120,16 @@ export default function PaymentsPage() {
     }
   }, [form.customerId]);
 
+  // The bill being settled, and whether it is in a foreign currency. A
+  // foreign bill is settled in ITS currency at today's rate -- the rupees that
+  // come off the receivable are derived by the server at the bill's own rate,
+  // so the form must not offer a rupee box that would disagree with it.
+  const selectedInvoice = invoices.find((i) => i.id === form.invoiceId) || null;
+  const foreignBill =
+    selectedInvoice && selectedInvoice.currency && selectedInvoice.currency !== 'INR'
+      ? selectedInvoice
+      : null;
+
   const handleFilterChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
     setSelectedCustomerIdFilter(val);
@@ -124,13 +145,25 @@ export default function PaymentsPage() {
       method: 'CASH',
       referenceNo: '',
       notes: '',
+      foreignAmount: '',
+      exchangeRate: '',
+      rateSource: 'BANK',
     });
     setIsModalOpen(true);
   };
 
   const handleModalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (form.amount <= 0) {
+    if (foreignBill) {
+      if (!(Number(form.foreignAmount) > 0)) {
+        toast.error(`Enter the amount received in ${foreignBill.currency}.`);
+        return;
+      }
+      if (!(Number(form.exchangeRate) > 0)) {
+        toast.error('Enter the exchange rate on the day the money arrived.');
+        return;
+      }
+    } else if (form.amount <= 0) {
       toast.error('Enter a valid payment amount!');
       return;
     }
@@ -139,6 +172,17 @@ export default function PaymentsPage() {
       const res = await api.post('/payments', {
         ...form,
         invoiceId: form.invoiceId || undefined,
+        // For a foreign bill the server derives the rupee figure from these at
+        // the BILL's rate. Sending `amount` as well would let the two
+        // disagree, and the ledger would follow whichever was read first.
+        ...(foreignBill
+          ? {
+              amount: undefined,
+              foreignAmount: parseFloat(String(form.foreignAmount)),
+              exchangeRate: parseFloat(String(form.exchangeRate)),
+              rateSource: form.rateSource || 'BANK',
+            }
+          : { foreignAmount: undefined, exchangeRate: undefined, rateSource: undefined }),
       });
       setIsModalOpen(false);
       if (res?.convertedInvoice) {
@@ -343,17 +387,62 @@ export default function PaymentsPage() {
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider">Payment Amount (INR) *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={form.amount}
-                    onChange={(e) => setForm({ ...form, amount: parseFloat(e.target.value) || 0 })}
-                    className="mt-1.5 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
+                {foreignBill ? (
+                  <div className="space-y-3 rounded-lg border border-amber-900/40 bg-amber-950/20 p-3">
+                    <p className="text-xs text-amber-300">
+                      {foreignBill.invoiceNumber} is in {foreignBill.currency},
+                      recorded at ₹{Number(foreignBill.exchangeRate)} per 1{' '}
+                      {foreignBill.currency}. Enter what arrived in{' '}
+                      {foreignBill.currency} and today&apos;s rate — the
+                      difference between the two rates is posted as an exchange
+                      gain or loss, not as extra sales.
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                          Received ({foreignBill.currency}) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          required
+                          value={form.foreignAmount ?? ''}
+                          onChange={(e) =>
+                            setForm({ ...form, foreignAmount: e.target.value })
+                          }
+                          className="mt-1.5 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                          ₹ per 1 {foreignBill.currency} *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.000001"
+                          required
+                          value={form.exchangeRate ?? ''}
+                          onChange={(e) =>
+                            setForm({ ...form, exchangeRate: e.target.value })
+                          }
+                          className="mt-1.5 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider">Payment Amount (INR) *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      required
+                      value={form.amount}
+                      onChange={(e) => setForm({ ...form, amount: parseFloat(e.target.value) || 0 })}
+                      className="mt-1.5 block w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
 
                 <div className="grid gap-4 grid-cols-2">
                   <div>

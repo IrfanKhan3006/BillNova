@@ -32,8 +32,29 @@ class RecordPaymentDto {
   @IsString()
   invoiceId?: string;
 
+  /**
+   * Rupees off the receivable. Optional ONLY for a receipt against a
+   * foreign-currency bill, where it is derived from `foreignAmount` at the
+   * bill's own rate -- the two must not be able to disagree.
+   */
+  @IsOptional()
   @IsNumber()
-  amount: number;
+  amount?: number;
+
+  /** What the customer actually remitted, in the bill's currency. */
+  @IsOptional()
+  @IsNumber()
+  foreignAmount?: number;
+
+  /** Rupees per unit of the bill's currency, on the day the money arrived. */
+  @IsOptional()
+  @IsNumber()
+  exchangeRate?: number;
+
+  /** CBIC | RBI | BANK | MANUAL. See CurrencyService. */
+  @IsOptional()
+  @IsString()
+  rateSource?: string;
 
   @IsOptional()
   @IsString()

@@ -1028,6 +1028,104 @@ it and the Reopen button had nothing to appear on.
 
 ---
 
+#### Multi-currency — built 15 December 2026
+
+**The one decision everything else follows from: the books are in rupees.** An
+Indian SMB's functional currency is INR. Every journal line, every statement
+and every GST return is in rupees, and a Trial Balance that mixes currencies is
+not a Trial Balance. So a foreign-currency document is *recorded* in rupees at
+the rate on its date, and the foreign amount it was agreed in is carried
+alongside as a fact about the document.
+
+Concretely: **every existing money column keeps meaning rupees**, and the new
+columns (`currency`, `exchangeRate`, `rateSource`, `foreignTotal`) sit beside
+them. This is not stylistic. Sixteen live tenants, every report and three GST
+returns read those columns as rupees; a column that sometimes held dollars
+would make all of them sum dollars into rupee totals and none of them would
+crash. A wrong figure that ties is worse than a failure. The defaults — `INR`
+and a rate of 1 — make every existing row correct without being touched.
+
+**What is actually hard is not the multiplication.** A receivable is recorded
+at the invoice-date rate and stays there. USD 1,000 invoiced at 83.00 is a
+receivable of 83,000; paid when the rate is 84.50 it brings in 84,500. The
+extra 1,500 is **not** more sales — the sale was 83,000 and the GST was charged
+on 83,000, and restating it would mean amending a filed return. It is an
+exchange gain, its own line in the P&L under AS 11 / Ind AS 21. Posting it to
+Sales makes revenue disagree with the GSTR-1 for no visible reason; leaving the
+receivable short makes a fully-paid customer look like they still owe money
+forever, and an ageing report nobody can clear is how a ledger stops being
+trusted.
+
+Verified on dev, which is the whole feature in four lines:
+
+```
+USD 1,000 bill at 83.00   ->  DEBTORS 83,000, foreignTotal 1,000
+USD 1,000 received at 84.50 ->  BANK 84,500 / DEBTORS 83,000 / EXCHANGE_GAIN 1,500
+                                bill PAID, due 0, customer outstanding -83,000
+P&L: Sales ... | Exchange Gain 1,500   (its own line, Trial Balance ties)
+```
+
+And the case that proves the design: **USD 400 of that bill received at 84.50
+cleared exactly 33,200 — 40% of 83,000 — and the remaining USD 600 at 82.00
+cleared the other 49,800 and closed the bill at zero due**, with a gain of 600
+and then a loss of 600. A foreign bill settles exactly in its own currency
+however the rate moves, because the receivable is always relieved at the rate
+it was booked at.
+
+**Four decisions written onto the code.**
+
+- **Which rate is a legal question, not a rounding one.** `rateSource` records
+  CBIC / RBI / BANK / MANUAL because an export invoice has two legally distinct
+  rates attached: a GST return must convert the taxable value at the rate
+  notified under Rule 34 of the CGST Rules, while the books are kept at the
+  dealt rate. They differ routinely. The code does not choose between them; it
+  records which was used so a return and a ledger can legitimately disagree and
+  the reason is written down rather than looked for.
+- **No rate is fetched automatically.** Stated in the UI: *a rate nobody chose
+  is a rate nobody can defend to an auditor.*
+- **The gain and the loss are two non-negative fields, not one signed one.**
+  `line()` flips a negative amount to the other side of the same ledger — right
+  for a round-off, catastrophic here: a loss would post as a debit to Exchange
+  *Gain*, giving a gain account with a debit balance that nets correctly and
+  reads as nonsense.
+- **One voucher per event.** The exchange legs are inside the receipt, not a
+  journal beside it. Both drop out on `skipIfZero` for a rupee receipt, so the
+  entry for every receipt that exists today is byte-for-byte what it was — the
+  golden-ledger fixture confirms it.
+
+**The error the engine caught, which would otherwise have shipped as a
+plausible voucher.** The sign convention is **not** symmetric between the two
+payment rules, and the intuition that it is cost an hour. A payable booked at
+83,000 that costs 84,500 to settle is a LOSS of 1,500, and 84,500 is what
+leaves the bank — `settled` PLUS the loss. On a receivable a loss means LESS
+came in. Reusing one derived amount for both produced an entry with debits of
+84,500 against credits of 81,500; `UnbalancedEntryError` refused it. That check
+is the only reason it did not become a second, silently wrong rule. There are
+now two keys, `settledWithExchange` and `settledLessExchange`, and the
+asymmetry is written on them.
+
+**The guard that was decoration until dev proved it.** `assertValidRate`
+rejected rates above 100,000 as a typo guard. The typo people actually make is
+a factor of 100 — `8300` for `83.00` — which sailed through, and dev duly
+accepted a USD 1,180 export bill as a receivable of **₹98 lakh**. The bound is
+now 1,000: sterling, the dearest currency offered, trades near 110, so that
+leaves nine times the headroom and still catches the slip. Written on the
+function: the same slip in the other direction (`0.83` for `83.00`) cannot be
+caught by any arithmetic here, so this is not a safety net.
+
+**What is NOT done, stated rather than implied.** The import side has its
+columns (`purchase_invoices`, `purchase_payments`) and the engine's
+`PAYMENT_MADE` rule handles a payable's exchange difference and is tested — but
+`purchases.service.ts` does not yet pass a currency, so every purchase is still
+recorded as a rupee bill at a rate of 1. That is inert and correct, not broken,
+and it is the next piece. Year-end restatement of outstanding foreign balances
+(`restatementDifference`, AS 11's closing-rate requirement) is written and
+tested in the engine with **no caller** — deliberately listed here as the tenth
+instance of the house pattern, created knowingly this time, so that whoever
+builds the year-end close starts by grepping for it.
+
+---
+
 **Full document, solo: ~66–79 focused weeks ≈ 15–18 months.** Phases 0+1 alone: **~14–19 weeks ≈ 4–5 months.**
 
 ---

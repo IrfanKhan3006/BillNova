@@ -27,6 +27,7 @@ import { MailModule } from './modules/mail/mail.module';
 import { AccountingModule } from './modules/accounting/accounting.module';
 import { BankingModule } from './modules/banking/banking.module';
 import { BranchesModule } from './modules/branches/branches.module';
+import { CurrencyModule } from './modules/currency/currency.module';
 import { CostCentresModule } from './modules/cost-centres/cost-centres.module';
 import { ExpensesModule } from './modules/expenses/expenses.module';
 import { GstModule } from './modules/gst/gst.module';
@@ -64,6 +65,7 @@ import { GstModule } from './modules/gst/gst.module';
     ExpensesModule,
     BankingModule,
     BranchesModule,
+    CurrencyModule,
     CostCentresModule,
     AdminModule,
     PlatformModule,

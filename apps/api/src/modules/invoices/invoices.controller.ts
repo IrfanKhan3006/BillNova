@@ -104,6 +104,31 @@ class CreateInvoiceDto {
   @IsString()
   branchId?: string;
 
+  /**
+   * The currency this bill is agreed in, and the rate it is recorded at.
+   *
+   * Omitted means INR, which is every bill ever written. The line prices sent
+   * with a foreign bill are in that currency; every column stored is in
+   * rupees, converted per line at this rate.
+   *
+   * Declared here because `ValidationPipe({ whitelist: true })` strips what no
+   * DTO declares -- an undeclared `currency` would arrive as undefined and the
+   * export bill would be silently recorded as a rupee bill at a rate of 1,
+   * which is the worst available outcome: it ties, and it is wrong by a factor
+   * of eighty-three.
+   */
+  @IsOptional()
+  @IsString()
+  currency?: string;
+
+  @IsOptional()
+  @IsNumber()
+  exchangeRate?: number;
+
+  @IsOptional()
+  @IsString()
+  rateSource?: string;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CreateInvoiceItemDto)

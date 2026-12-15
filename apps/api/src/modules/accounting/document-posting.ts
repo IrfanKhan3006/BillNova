@@ -209,8 +209,19 @@ function bankLedgerOf(payment: any): { bankLedgerCode?: string } {
   return code ? { bankLedgerCode: code } : {};
 }
 
-export function receiptDoc(payment: any, number: string): PostingDocument {
+export function receiptDoc(
+  payment: any,
+  number: string,
+  /**
+   * The realised exchange difference, as two non-negative amounts. Absent for
+   * a rupee receipt, which drops both lines on `skipIfZero` and leaves the
+   * entry exactly the two lines it has always been.
+   */
+  exchange?: { exchangeGain?: unknown; exchangeLoss?: unknown },
+): PostingDocument {
   return {
+    ...(exchange?.exchangeGain ? { exchangeGain: exchange.exchangeGain as never } : {}),
+    ...(exchange?.exchangeLoss ? { exchangeLoss: exchange.exchangeLoss as never } : {}),
     sourceType: 'PAYMENT_RECEIVED',
     sourceId: payment.id,
     number,
@@ -225,8 +236,15 @@ export function receiptDoc(payment: any, number: string): PostingDocument {
   };
 }
 
-export function paymentMadeDoc(payment: any, number: string): PostingDocument {
+export function paymentMadeDoc(
+  payment: any,
+  number: string,
+  /** See `receiptDoc`. On a payable the sign convention is reversed. */
+  exchange?: { exchangeGain?: unknown; exchangeLoss?: unknown },
+): PostingDocument {
   return {
+    ...(exchange?.exchangeGain ? { exchangeGain: exchange.exchangeGain as never } : {}),
+    ...(exchange?.exchangeLoss ? { exchangeLoss: exchange.exchangeLoss as never } : {}),
     sourceType: 'PAYMENT_MADE',
     sourceId: payment.id,
     number,

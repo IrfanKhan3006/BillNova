@@ -67,6 +67,8 @@ export type PostingSlot =
   | 'closingStock'
   | 'openingStock'
   | 'cogs'
+  | 'exchangeGain'
+  | 'exchangeLoss'
   | 'roundOff';
 
 /** Slot -> ledger code. Per-tenant configurable, stored as plain data. */
@@ -99,6 +101,8 @@ export const DEFAULT_POSTING_MAP: PostingMap = {
   closingStock: 'CLOSING_STOCK',
   openingStock: 'OPENING_STOCK',
   cogs: 'COGS',
+  exchangeGain: 'EXCHANGE_GAIN',
+  exchangeLoss: 'EXCHANGE_LOSS',
   roundOff: 'ROUND_OFF',
 };
 
@@ -183,6 +187,22 @@ export interface PostingDocument {
   /** Optional cost of goods relieved from stock. Posted only when present. */
   cogs?: MoneyInput;
   /**
+   * The realised exchange difference on settling a foreign-currency document,
+   * as a POSITIVE amount in exactly one of the two fields.
+   *
+   * Two fields and not one signed field, deliberately. `line()` flips a
+   * negative amount to the other side of the same ledger, which is right for a
+   * round-off and catastrophic here: a loss would post as a debit to Exchange
+   * *Gain*, and the P&L would show a gain account with a debit balance that
+   * nets correctly and reads as nonsense. Two non-negative fields make the
+   * head a property of which one the caller filled in.
+   *
+   * The caller decides which: the same positive difference from
+   * `settlementDifference` is a gain on a receivable and a loss on a payable.
+   */
+  exchangeGain?: MoneyInput;
+  exchangeLoss?: MoneyInput;
+  /**
    * The expense head to debit, as a ledger *code*, for an EXPENSE document.
    *
    * A code and not a slot, which is the whole point. Every other debit in this
@@ -227,6 +247,10 @@ export type AmountKey =
   | 'roundOff'
   | 'total'
   | 'settled'
+  | 'settledWithExchange'
+  | 'settledLessExchange'
+  | 'exchangeGain'
+  | 'exchangeLoss'
   | 'cogs';
 
 const AMOUNT_SELECTORS: Record<AmountKey, (d: PostingDocument) => Decimal> = {
@@ -238,6 +262,41 @@ const AMOUNT_SELECTORS: Record<AmountKey, (d: PostingDocument) => Decimal> = {
   roundOff: (d) => toAmount(d.roundOff),
   total: (d) => toAmount(d.total),
   settled: (d) => toAmount(d.settled),
+  /**
+   * What actually moved through the bank, as against what came off the party.
+   *
+   * `settled` is the amount the receivable was carried at and is what must come
+   * off the customer's balance -- leave it alone or an ageing report shows a
+   * residue nobody can clear. The cash leg is that plus the gain, or minus the
+   * loss, which is exactly what makes the voucher balance. Derived here rather
+   * than passed in so a caller cannot supply three figures that do not add up.
+   */
+  settledWithExchange: (d) =>
+    toAmount(
+      money(d.settled)
+        .plus(money(d.exchangeGain))
+        .minus(money(d.exchangeLoss)),
+    ),
+  /**
+   * The same thing for money going OUT, and the sign is the other way round.
+   *
+   * THE ASYMMETRY IS REAL AND IS THE WHOLE REASON THIS IS A SECOND KEY.
+   * A payable booked at 83,000 that costs 84,500 to settle is a LOSS of 1,500,
+   * and 84,500 is what leaves the bank -- settled PLUS the loss. On a
+   * receivable a loss means LESS came in. Reusing one key for both produced an
+   * entry whose debits were 84,500 against credits of 81,500; the engine's
+   * balance check refused it, which is the only reason it did not ship as a
+   * plausible-looking voucher. Written down because the symmetry is intuitive
+   * and wrong.
+   */
+  settledLessExchange: (d) =>
+    toAmount(
+      money(d.settled)
+        .minus(money(d.exchangeGain))
+        .plus(money(d.exchangeLoss)),
+    ),
+  exchangeGain: (d) => toAmount(d.exchangeGain),
+  exchangeLoss: (d) => toAmount(d.exchangeLoss),
   cogs: (d) => toAmount(d.cogs),
 };
 
@@ -361,23 +420,48 @@ export const DEFAULT_POSTING_RULES: Record<DocumentType, PostingRule> = {
     ],
   },
 
+  /**
+   * Money in against a customer's balance.
+   *
+   * THE EXCHANGE LEGS, AND WHY THEY ARE IN THIS VOUCHER
+   *
+   * USD 1,000 invoiced at 83.00 is a receivable of 83,000. Paid when the rate
+   * is 84.50 it brings 84,500 into the bank. Crediting the customer with
+   * 84,500 would leave them 1,500 in credit forever; crediting Sales with the
+   * difference would make revenue disagree with a GSTR-1 already filed. So:
+   *
+   *   Dr Bank            84,500   <- settledWithExchange
+   *   Cr Sundry Debtors  83,000   <- settled, the rate it was booked at
+   *   Cr Exchange Gain    1,500
+   *
+   * One voucher for one event. A separate journal for the difference would
+   * balance too, and an auditor would then have to be told why a receipt and a
+   * journal on the same day are the same transaction. Both exchange lines drop
+   * out on `skipIfZero` for a rupee receipt, which is every receipt today, so
+   * the entry is byte-for-byte what it has always been.
+   */
   PAYMENT_RECEIVED: {
     voucherType: 'RECEIPT',
     requires: ['settled'],
     requiresInstrument: true,
     instructions: [
-      { target: 'instrument', side: 'DEBIT', amount: 'settled' },
+      { target: 'instrument', side: 'DEBIT', amount: 'settledWithExchange' },
       { target: 'debtors', side: 'CREDIT', amount: 'settled', withParty: true },
+      { target: 'exchangeGain', side: 'CREDIT', amount: 'exchangeGain' },
+      { target: 'exchangeLoss', side: 'DEBIT', amount: 'exchangeLoss' },
     ],
   },
 
+  /** Money out against a supplier's balance. The mirror of the above. */
   PAYMENT_MADE: {
     voucherType: 'PAYMENT',
     requires: ['settled'],
     requiresInstrument: true,
     instructions: [
       { target: 'creditors', side: 'DEBIT', amount: 'settled', withParty: true },
-      { target: 'instrument', side: 'CREDIT', amount: 'settled' },
+      { target: 'instrument', side: 'CREDIT', amount: 'settledLessExchange' },
+      { target: 'exchangeGain', side: 'CREDIT', amount: 'exchangeGain' },
+      { target: 'exchangeLoss', side: 'DEBIT', amount: 'exchangeLoss' },
     ],
   },
 

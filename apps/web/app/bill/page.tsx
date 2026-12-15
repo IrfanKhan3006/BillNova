@@ -31,6 +31,13 @@ interface PublicBill {
   notes?: string | null;
   doctorName?: string | null;
   diagnosis?: string | null;
+  /**
+   * What the bill was agreed in. 'INR' and a rate of 1 on every rupee bill,
+   * which is almost all of them.
+   */
+  currency?: string | null;
+  exchangeRate?: number | string | null;
+  foreignTotal?: number | string | null;
   /** The shop that raised it. Absent for a business with no branches. */
   branch?: {
     name: string;
@@ -282,6 +289,30 @@ export default function PublicBillPage() {
                 <span>Grand Total</span>
                 <span>{money(bill.totalAmount)}</span>
               </div>
+
+              {/* An export bill is two documents at once: a rupee document for
+                  GST and a foreign-currency one for the customer. Showing only
+                  the rupee figure to someone who agreed a dollar price makes
+                  the bill wrong for them; showing only the dollar figure makes
+                  it unfilable. So both, with the rate that connects them. */}
+              {bill.currency && bill.currency !== 'INR' && bill.foreignTotal != null && (
+                <div className="mt-2 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+                  <div className="flex items-center justify-between font-semibold text-zinc-800">
+                    <span>Total in {bill.currency}</span>
+                    <span>
+                      {Number(bill.foreignTotal).toLocaleString('en-US', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}{' '}
+                      {bill.currency}
+                    </span>
+                  </div>
+                  <p className="mt-1">
+                    Recorded in the books at ₹{Number(bill.exchangeRate)} per 1{' '}
+                    {bill.currency}, which is the rate on the date of this bill.
+                  </p>
+                </div>
+              )}
               {bill.amountPaid > 0 && (
                 <div className="flex justify-between text-emerald-700">
                   <span>Paid</span>

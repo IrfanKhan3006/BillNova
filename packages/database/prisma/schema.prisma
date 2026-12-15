@@ -536,6 +536,33 @@ model Invoice {
   /// it is nullable rather than defaulted to a branch nobody created.
   branchId       String?
   status         InvoiceStatus @default(DRAFT)
+
+  /// ─── Foreign currency (roadmap Phase 4) ────────────────────────────────
+  ///
+  /// THE RULE THESE THREE COLUMNS DO NOT BREAK: every money column on this
+  /// model is in RUPEES, exactly as it always was. A foreign-currency document
+  /// is recorded in rupees at `exchangeRate` and these columns say what it was
+  /// agreed in. Nothing downstream changes meaning, which is the point --
+  /// sixteen live tenants, every report and three GST returns read those
+  /// columns as rupees, and a column that sometimes held dollars would make
+  /// all of them sum dollars into rupee totals without crashing.
+  ///
+  /// `INR` and a rate of 1 is every document ever written and every document a
+  /// domestic tenant will ever write.
+  currency     String  @default("INR")
+  /// Rupees per 1 unit of `currency`. 6 decimals because JPY and IDR rates are
+  /// small enough that 4 would round a yen invoice visibly.
+  exchangeRate Decimal @default(1) @db.Decimal(18, 6)
+  /// Where the rate came from: CBIC | RBI | BANK | MANUAL. A legal
+  /// distinction, not a label -- a GST return must convert at the CBIC rate
+  /// under Rule 34 while the books are kept at the dealt rate, so the two can
+  /// legitimately differ and this records why.
+  rateSource   String?
+  /// The grand total in `currency`, for the printed bill only. Never summed
+  /// and never posted: the books hold the rupee figure that was actually
+  /// entered in the journal, and dividing back out does not return it.
+  foreignTotal Decimal? @db.Decimal(18, 2)
+
   discountAmount Decimal       @default(0) @db.Decimal(18, 2)
   taxAmount      Decimal       @default(0) @db.Decimal(18, 2)
   subTotal       Decimal       @default(0) @db.Decimal(18, 2)
@@ -705,6 +732,24 @@ model Payment {
   /// someone physically counts, and a caller that always sends the default
   /// account must not be able to move a cash payment into a bank.
   bankAccountId String?
+
+  /// ─── Foreign currency (roadmap Phase 4) ────────────────────────────────
+  /// `amount` is in RUPEES, as it always was: what came off the party's
+  /// balance at the rate the document was booked at. These say what was
+  /// actually received and at what rate.
+  currency        String  @default("INR")
+  /// The rate on the day the money moved, which is usually not the rate the
+  /// invoice was booked at. The difference between them is the whole feature.
+  exchangeRate    Decimal @default(1) @db.Decimal(18, 6)
+  rateSource      String?
+  /// The amount in `currency`, as the remittance advice states it.
+  foreignAmount   Decimal? @db.Decimal(18, 2)
+  /// The realised exchange difference posted with this settlement, signed:
+  /// positive is a gain, negative a loss. Stored rather than recomputed so an
+  /// audit can see what was posted even after the rates in use have moved on,
+  /// and so a re-post cannot quietly produce a different figure.
+  exchangeDiff    Decimal? @db.Decimal(18, 2)
+
   notes         String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -779,6 +824,14 @@ model PurchaseInvoice {
   amountPaid     Decimal        @default(0) @db.Decimal(18, 2)
   amountDue      Decimal        @default(0) @db.Decimal(18, 2)
   notes          String?
+
+  /// Foreign currency on an import bill (roadmap Phase 4). Same rule as
+  /// `Invoice`: every money column above stays in RUPEES, recorded at
+  /// `exchangeRate`. See the note there.
+  currency       String   @default("INR")
+  exchangeRate   Decimal  @default(1) @db.Decimal(18, 6)
+  rateSource     String?
+  foreignTotal   Decimal? @db.Decimal(18, 2)
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -902,6 +955,16 @@ model PurchasePayment {
   /// account must not be able to move a cash payment into a bank.
   bankAccountId     String?
   notes             String?
+
+  /// Foreign currency (roadmap Phase 4). `amount` stays in RUPEES. See the
+  /// fuller note on `Payment` — this is the same thing on the paying side,
+  /// where a positive `exchangeDiff` is a GAIN only because the rupee
+  /// strengthened and the supplier cost less to settle.
+  currency      String   @default("INR")
+  exchangeRate  Decimal  @default(1) @db.Decimal(18, 6)
+  rateSource    String?
+  foreignAmount Decimal? @db.Decimal(18, 2)
+  exchangeDiff  Decimal? @db.Decimal(18, 2)
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt

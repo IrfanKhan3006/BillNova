@@ -163,6 +163,16 @@ export default function BillingPage() {
   // below renders nothing, so the single-shop form is exactly as it was.
   const [branches, setBranches] = useState<any[]>([]);
   const [branchId, setBranchId] = useState('');
+
+  // Foreign currency (roadmap Phase 4). Defaults to rupees and stays
+  // invisible until the user picks something else: the overwhelming majority
+  // of bills are domestic and must not grow a rate field they have to think
+  // about. The prices entered are then in the chosen currency, and the books
+  // record the rupee figure at this rate.
+  const [currencies, setCurrencies] = useState<any[]>([]);
+  const [currency, setCurrency] = useState('INR');
+  const [exchangeRate, setExchangeRate] = useState('');
+  const [rateSource, setRateSource] = useState('CBIC');
   
   // Items array
   const [items, setItems] = useState<InvoiceItemInput[]>([
@@ -189,6 +199,11 @@ export default function BillingPage() {
     // Branches, and the one new bills default to. A failure is swallowed: a
     // team member who cannot list branches must still be able to bill, and
     // then the server applies the default branch itself.
+    api
+      .get('/currencies')
+      .then((rows: any) => setCurrencies(Array.isArray(rows) ? rows : []))
+      .catch(() => setCurrencies([]));
+
     api
       .get('/branches')
       .then((rows: any) => {
@@ -887,6 +902,13 @@ export default function BillingPage() {
       const res = await api.post('/invoices', {
         customerId: selectedCustomerId,
         ...(branchId ? { branchId } : {}),
+        ...(currency !== 'INR'
+          ? {
+              currency,
+              exchangeRate: parseFloat(exchangeRate),
+              rateSource,
+            }
+          : {}),
         items: filteredItems.map((item) => ({
           productId: item.productId || undefined,
           name: item.name,
@@ -2252,6 +2274,68 @@ export default function BillingPage() {
                     ))}
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Currency</label>
+                  <div className="relative mt-2">
+                    <select
+                      value={currency}
+                      onChange={(e) => {
+                        setCurrency(e.target.value);
+                        if (e.target.value === 'INR') setExchangeRate('');
+                      }}
+                      className="block w-full rounded-lg border border-zinc-200 dark:border-zinc-805 bg-white dark:bg-zinc-950 px-4 py-2.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      {(currencies.length > 0
+                        ? currencies
+                        : [{ code: 'INR', name: 'Indian Rupee', symbol: '₹' }]
+                      ).map((c: any) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {currency !== 'INR' && (
+                    <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-500">
+                      Enter the item prices in {currency}. The books record the
+                      rupee figure at the rate below.
+                    </p>
+                  )}
+                </div>
+
+                {currency !== 'INR' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">
+                      ₹ per 1 {currency} *
+                    </label>
+                    <div className="relative mt-2">
+                      <input
+                        type="number"
+                        step="0.000001"
+                        required
+                        value={exchangeRate}
+                        onChange={(e) => setExchangeRate(e.target.value)}
+                        placeholder="83.00"
+                        className="block w-full rounded-lg border border-zinc-200 dark:border-zinc-805 bg-white dark:bg-zinc-950 px-4 py-2.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <select
+                      value={rateSource}
+                      onChange={(e) => setRateSource(e.target.value)}
+                      className="mt-2 block w-full rounded-lg border border-zinc-200 dark:border-zinc-805 bg-white dark:bg-zinc-950 px-4 py-2 text-xs text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="CBIC">CBIC notified rate (for GST)</option>
+                      <option value="RBI">RBI reference rate</option>
+                      <option value="BANK">Rate my bank gave me</option>
+                      <option value="MANUAL">Entered by hand</option>
+                    </select>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      No rate is fetched for you: a rate nobody chose is a rate
+                      nobody can defend to an auditor.
+                    </p>
+                  </div>
+                )}
 
                 {branches.length > 0 && (
                   <div>
