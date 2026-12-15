@@ -47,6 +47,7 @@ import ThemeToggle from './ThemeToggle';
 import InstallApp from './InstallApp';
 import { canManageBusiness } from '../lib/manageBusiness';
 import { isFeatureEnabled } from '../lib/features';
+import BusinessSwitcher from './BusinessSwitcher';
 
 export default function SidebarLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -184,8 +185,11 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
           </nav>
         </div>
 
-        {/* User Card & Logout */}
+        {/* Which business this session is in, and how to change it. Placed
+            above the user card because it answers "whose books am I looking
+            at", which the name in the header states but cannot change. */}
         <div className="mt-3 flex shrink-0 flex-col gap-2 border-t border-zinc-200 dark:border-zinc-800/80 pt-3 pb-2">
+          <BusinessSwitcher />
           <div className="flex items-center gap-3 px-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
               <UserIcon className="h-4 w-4" />
@@ -279,6 +283,7 @@ export default function SidebarLayout({ children }: { children: React.ReactNode 
                     <p className="text-[9px] text-zinc-500 uppercase tracking-widest font-semibold">{user?.role}</p>
                   </div>
                 </div>
+                <BusinessSwitcher compact />
                 <InstallApp compact />
                 <button
                   onClick={handleLogout}

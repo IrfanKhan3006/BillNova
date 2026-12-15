@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ForbiddenException,
   ConflictException,
   Logger,
   UnauthorizedException,
@@ -32,6 +33,15 @@ const RESET_LINK_TTL_HOURS = 48; // a Super Admin's reset link stays usable this
  * both paths must return the same shape or the app would render a different
  * header depending on how it got there.
  */
+/**
+ * How many businesses one login may own.
+ *
+ * Not a technical limit — it is the point at which "a proprietor with a couple
+ * of firms" stops being the thing being described, and an unbounded endpoint
+ * that writes tenant rows stops being something to leave unbounded.
+ */
+const MAX_BUSINESSES_PER_LOGIN = 10;
+
 const TENANT_PROFILE_SELECT = {
   id: true,
   name: true,
@@ -765,10 +775,39 @@ export class AuthService {
   async createBusiness(
     userId: string,
     dto: { businessName: string; phone?: string },
+    actingRole?: string,
   ) {
     const name = dto.businessName?.trim();
     if (!name) {
       throw new BadRequestException('A business needs a name.');
+    }
+
+    // THE SIDEBAR HIDES THIS BUTTON FROM TEAM MEMBERS, WHICH IS NOT A RULE
+    //
+    // Hiding a control is a courtesy to the person looking at the screen and
+    // nothing at all to anyone holding a token. Without the check here, an
+    // accountant invited into someone else's books could create businesses
+    // from that seat -- each one a fresh FREE tenant outside the inviter's
+    // plan, and none of them anything the inviter agreed to.
+    if (actingRole && actingRole !== 'ADMIN') {
+      throw new ForbiddenException(
+        'Only the owner of a business can add another one. You are signed in ' +
+          'as a team member.',
+      );
+    }
+
+    // A ceiling, because there is no legitimate shape of Indian SMB that
+    // needs a hundred firms on one login, and without one this endpoint is a
+    // way to write unlimited tenant rows.
+    const owned = await this.prisma.tenantMembership.count({
+      where: { userId, role: 'ADMIN', isActive: true, deletedAt: null },
+    });
+    if (owned >= MAX_BUSINESSES_PER_LOGIN) {
+      throw new BadRequestException(
+        `A single login can hold ${MAX_BUSINESSES_PER_LOGIN} businesses. ` +
+          `If you genuinely need more, we would rather hear why than raise ` +
+          `the number quietly.`,
+      );
     }
 
     const user = await this.prisma.user.findFirst({

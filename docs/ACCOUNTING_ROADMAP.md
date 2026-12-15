@@ -915,6 +915,33 @@ business off the refresh-token row rather than the user row — otherwise a
 switched session would be thrown back to its home business at whatever moment
 the access token happened to expire.
 
+**The switcher — and the one thing it must never do.** It sits above the user
+card in both sidebars, and a switch **reloads the application** rather than
+re-rendering it. That is blunt and it is correct: every page in this app holds
+its rows in React state, so a switch that only swapped the token would leave
+the Invoices page showing the previous business's bills under the new
+business's name — the same class of defect as the four session payloads, and
+the same reason it is dangerous, which is that nothing looks broken. A reload
+is the only way to be certain no component, store or in-flight request is still
+holding the old business, and it happens once, at a moment the user chose. It
+lands on the dashboard rather than the current page, because a page that exists
+for one business may be switched off in another.
+
+**A hidden button is not a rule.** The switcher hides "add another business"
+from team members. The API did not, so an accountant invited into someone
+else's books could have created businesses from that seat — each a fresh FREE
+tenant outside the inviter's plan, none of it anything the inviter agreed to.
+There is now a server-side check and a ceiling of ten businesses per login,
+because an unbounded endpoint that writes tenant rows should not stay
+unbounded.
+
+**The result that proves the design.** The same login, the same password:
+ADMIN in one firm and USER in another, with `/expenses` — an `@Roles(ADMIN)`
+endpoint — allowed from the owner's seat and refused with 403 from the team
+member's, in the same session, by switching. The role genuinely follows the
+business rather than the user row, which is the thing the membership table
+exists to make true.
+
 **Verified on dev, end to end.** A new login gets its membership in the same
 transaction as the user. A second firm is added without moving the session —
 creating a business and moving into it are two decisions, and a user who adds

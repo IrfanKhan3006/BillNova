@@ -144,7 +144,9 @@ export class AuthController {
     @CurrentUser() user: any,
     @Body() dto: CreateBusinessDto,
   ) {
-    return this.authService.createBusiness(user.id, dto);
+    // The role of the business they are signed into, from the membership —
+    // see the check in the service for why the hidden button is not the rule.
+    return this.authService.createBusiness(user.id, dto, user.role);
   }
 
   @Post('businesses/:tenantId/switch')
