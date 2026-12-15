@@ -9,6 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { hashPassword, verifyPassword } from '../../common/utils/password.util';
 import * as crypto from 'crypto';
+import { MembershipsService } from './memberships.service';
 import { PrismaService } from '../../database/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { otpEmail } from '../mail/templates/otp.template';
@@ -22,6 +23,55 @@ const OTP_MAX_ATTEMPTS = 5; // wrong guesses allowed per code
 const VERIFICATION_TOKEN_TTL = '30m'; // time to finish the signup form
 const RESET_LINK_TTL_HOURS = 48; // a Super Admin's reset link stays usable this long
 
+/**
+ * The tenant fields the web app needs to render a session: identity, plan,
+ * branding and every feature flag.
+ *
+ * Shared because `getMe` is no longer the only place that loads them — a
+ * session can now be on a business other than the one on the user row, and
+ * both paths must return the same shape or the app would render a different
+ * header depending on how it got there.
+ */
+const TENANT_PROFILE_SELECT = {
+  id: true,
+  name: true,
+  slug: true,
+  gstin: true,
+  plan: true,
+  subscriptionStatus: true,
+  planExpiresAt: true,
+  maxFreeInvoices: true,
+  planPrice: true,
+  upgradeRequested: true,
+  logoUrl: true,
+  customHeaderUrl: true,
+  address: true,
+  phone: true,
+  bankAccountName: true,
+  bankAccountNumber: true,
+  bankIfsc: true,
+  upiId: true,
+  defaultNotes: true,
+  googleReviewUrl: true,
+  whatsappTemplate: true,
+  appointmentTemplate: true,
+  billingEnabled: true,
+  productsEnabled: true,
+  paymentsEnabled: true,
+  reportsEnabled: true,
+  purchasesEnabled: true,
+  quotationsEnabled: true,
+  salesOrdersEnabled: true,
+  purchaseOrdersEnabled: true,
+  creditNotesEnabled: true,
+  debitNotesEnabled: true,
+  challansEnabled: true,
+  accountingEnabled: true,
+  businessType: true,
+  trackInventory: true,
+  theme: true
+} as const;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -31,6 +81,7 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     private mailService: MailService,
+    private memberships: MembershipsService,
   ) {}
 
   // ─── Register ─────────────────────────────────────────────────────────────
@@ -71,58 +122,32 @@ export class AuthService {
         },
       });
 
+      // Written in the same transaction as the user, not afterwards: a login
+      // that exists with no membership can sign in and reach nothing, and the
+      // migration's whole point was that no such window exists.
+      await tx.tenantMembership.create({
+        data: {
+          userId: user.id,
+          tenantId: tenant.id,
+          role: 'ADMIN',
+          isDefault: true,
+        },
+      });
+
       return { tenant, user };
     });
 
     const tokens = await this.generateTokens(user, meta);
 
     return {
-      user: {
-        id: user.id,
+      // Built by the same function as login and switchBusiness. It was correct
+      // here by hand -- a brand-new tenant is both the user's own and their
+      // only membership -- but a third copy of this payload is a third thing
+      // to forget next time the session grows a field.
+      user: await this.sessionUser(user, {
         tenantId: tenant.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        tenant: {
-          id: tenant.id,
-          name: tenant.name,
-          slug: tenant.slug,
-          gstin: tenant.gstin,
-          plan: tenant.plan,
-          subscriptionStatus: tenant.subscriptionStatus,
-          planExpiresAt: tenant.planExpiresAt,
-          maxFreeInvoices: tenant.maxFreeInvoices,
-          planPrice: tenant.planPrice,
-          upgradeRequested: tenant.upgradeRequested,
-          logoUrl: tenant.logoUrl,
-          customHeaderUrl: tenant.customHeaderUrl,
-          address: tenant.address,
-          phone: tenant.phone,
-          bankAccountName: tenant.bankAccountName,
-          bankAccountNumber: tenant.bankAccountNumber,
-          bankIfsc: tenant.bankIfsc,
-          upiId: tenant.upiId,
-          defaultNotes: tenant.defaultNotes,
-          googleReviewUrl: tenant.googleReviewUrl,
-          whatsappTemplate: tenant.whatsappTemplate,
-          appointmentTemplate: tenant.appointmentTemplate,
-          billingEnabled: tenant.billingEnabled,
-          productsEnabled: tenant.productsEnabled,
-          paymentsEnabled: tenant.paymentsEnabled,
-          reportsEnabled: tenant.reportsEnabled,
-          purchasesEnabled: tenant.purchasesEnabled,
-          quotationsEnabled: tenant.quotationsEnabled,
-          salesOrdersEnabled: tenant.salesOrdersEnabled,
-          purchaseOrdersEnabled: tenant.purchaseOrdersEnabled,
-          creditNotesEnabled: tenant.creditNotesEnabled,
-          debitNotesEnabled: tenant.debitNotesEnabled,
-          challansEnabled: tenant.challansEnabled,
-          accountingEnabled: tenant.accountingEnabled,
-          businessType: tenant.businessType,
-          trackInventory: tenant.trackInventory,
-          theme: tenant.theme,
-        },
-      },
+        role: 'ADMIN',
+      }),
       tokens,
     };
   }
@@ -430,57 +455,33 @@ export class AuthService {
       throw new UnauthorizedException('This account has been deactivated.');
     }
 
-    const tokens = await this.generateTokens(user, meta);
+    // WHICH BUSINESS A SIGN-IN LANDS ON (roadmap Phase 4)
+    //
+    // The membership, not `User.tenantId`. For every login that exists today
+    // these are the same row -- the migration backfilled one membership per
+    // user -- so nothing changes for anyone until they own a second business.
+    // A SUPER_ADMIN has no membership and keeps a null tenant, as before.
+    const landing = user.tenantId
+      ? await this.memberships.defaultFor(user.id)
+      : null;
+
+    if (user.tenantId && !landing) {
+      throw new UnauthorizedException(
+        'This login has no business it can act for. Please contact support.',
+      );
+    }
+
+    const tokens = await this.generateTokens(
+      {
+        ...user,
+        tenantId: landing ? landing.tenantId : null,
+        role: landing ? landing.role : user.role,
+      },
+      meta,
+    );
 
     return {
-      user: {
-        id: user.id,
-        tenantId: user.tenantId,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        tenant: user.tenant
-          ? {
-              id: user.tenant.id,
-              name: user.tenant.name,
-              slug: user.tenant.slug,
-              gstin: user.tenant.gstin,
-              plan: user.tenant.plan,
-              subscriptionStatus: user.tenant.subscriptionStatus,
-              planExpiresAt: user.tenant.planExpiresAt,
-              maxFreeInvoices: user.tenant.maxFreeInvoices,
-              planPrice: user.tenant.planPrice,
-              upgradeRequested: user.tenant.upgradeRequested,
-              logoUrl: user.tenant.logoUrl,
-              customHeaderUrl: user.tenant.customHeaderUrl,
-              address: user.tenant.address,
-              phone: user.tenant.phone,
-              bankAccountName: user.tenant.bankAccountName,
-              bankAccountNumber: user.tenant.bankAccountNumber,
-              bankIfsc: user.tenant.bankIfsc,
-              upiId: user.tenant.upiId,
-              defaultNotes: user.tenant.defaultNotes,
-              googleReviewUrl: user.tenant.googleReviewUrl,
-              whatsappTemplate: user.tenant.whatsappTemplate,
-              appointmentTemplate: user.tenant.appointmentTemplate,
-              billingEnabled: user.tenant.billingEnabled,
-              productsEnabled: user.tenant.productsEnabled,
-              paymentsEnabled: user.tenant.paymentsEnabled,
-              reportsEnabled: user.tenant.reportsEnabled,
-              purchasesEnabled: user.tenant.purchasesEnabled,
-              quotationsEnabled: user.tenant.quotationsEnabled,
-              salesOrdersEnabled: user.tenant.salesOrdersEnabled,
-              purchaseOrdersEnabled: user.tenant.purchaseOrdersEnabled,
-              creditNotesEnabled: user.tenant.creditNotesEnabled,
-              debitNotesEnabled: user.tenant.debitNotesEnabled,
-              challansEnabled: user.tenant.challansEnabled,
-              accountingEnabled: user.tenant.accountingEnabled,
-              businessType: user.tenant.businessType,
-              trackInventory: user.tenant.trackInventory,
-              theme: user.tenant.theme,
-            }
-          : null,
-      },
+      user: await this.sessionUser(user, landing),
       tokens,
     };
   }
@@ -512,7 +513,33 @@ export class AuthService {
       data: { isRevoked: true },
     });
 
-    return this.generateTokens(storedToken.user, meta);
+    // THE BUSINESS THE SESSION WAS ON, NOT THE ONE THE LOGIN WAS CREATED UNDER
+    //
+    // `generateTokens(storedToken.user)` would read `User.tenantId` and
+    // silently move a proprietor who had switched to their second firm back to
+    // their first, at whatever moment the access token happened to expire.
+    // The refresh row already carries the business it was issued for, and
+    // membership is re-checked here because access can be revoked between
+    // issuing a refresh token and using it.
+    const activeTenantId = storedToken.tenantId ?? storedToken.user.tenantId;
+    const membership = activeTenantId
+      ? await this.memberships.find(storedToken.userId, activeTenantId)
+      : null;
+
+    if (activeTenantId && !membership) {
+      throw new UnauthorizedException(
+        'Your access to that business has been removed. Please sign in again.',
+      );
+    }
+
+    return this.generateTokens(
+      {
+        ...storedToken.user,
+        tenantId: membership ? membership.tenantId : null,
+        role: membership ? membership.role : storedToken.user.role,
+      },
+      meta,
+    );
   }
 
   // ─── Logout ───────────────────────────────────────────────────────────────
@@ -532,7 +559,19 @@ export class AuthService {
   }
 
   // ─── Me ───────────────────────────────────────────────────────────────────
-  async getMe(userId: string) {
+  /**
+   * The signed-in user, as the whole web app reads it.
+   *
+   * `activeTenantId` is not optional ceremony. This used to return
+   * `user.tenant` from the FK, which is the business the login was *created*
+   * under — so after switching to a second firm, every request went to the
+   * right books while this endpoint reported the wrong business name, feature
+   * flags and plan. Dev showed it immediately: a switched session kept
+   * operating correctly on business B while the header said business A, which
+   * is worse than an error because nothing looks broken. The session decides,
+   * and the session is the token.
+   */
+  async getMe(userId: string, activeTenantId?: string | null) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -543,52 +582,39 @@ export class AuthService {
         role: true,
         isActive: true,
         createdAt: true,
-        tenant: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            gstin: true,
-            plan: true,
-            subscriptionStatus: true,
-            planExpiresAt: true,
-            maxFreeInvoices: true,
-            planPrice: true,
-            upgradeRequested: true,
-            logoUrl: true,
-            customHeaderUrl: true,
-            address: true,
-            phone: true,
-            bankAccountName: true,
-            bankAccountNumber: true,
-            bankIfsc: true,
-            upiId: true,
-            defaultNotes: true,
-            googleReviewUrl: true,
-            whatsappTemplate: true,
-            appointmentTemplate: true,
-            billingEnabled: true,
-            productsEnabled: true,
-            paymentsEnabled: true,
-            reportsEnabled: true,
-            purchasesEnabled: true,
-            quotationsEnabled: true,
-            salesOrdersEnabled: true,
-            purchaseOrdersEnabled: true,
-            creditNotesEnabled: true,
-            debitNotesEnabled: true,
-            challansEnabled: true,
-            accountingEnabled: true,
-            businessType: true,
-            trackInventory: true,
-            theme: true,
-          },
-        },
+        tenant: { select: TENANT_PROFILE_SELECT },
       },
     });
 
     if (!user) throw new UnauthorizedException('User account not found.');
-    return user;
+
+    // Same business as the token, or nothing to reconcile.
+    if (!activeTenantId || activeTenantId === user.tenantId) {
+      return {
+        ...user,
+        businesses: user.tenantId ? await this.memberships.list(userId) : [],
+      };
+    }
+
+    const membership = await this.memberships.require(userId, activeTenantId);
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: activeTenantId },
+      select: TENANT_PROFILE_SELECT,
+    });
+
+    if (!tenant) {
+      throw new UnauthorizedException('That business no longer exists.');
+    }
+
+    return {
+      ...user,
+      tenantId: activeTenantId,
+      // From the membership, for the same reason the JWT strategy takes it
+      // from there: a person may own one firm and merely help with another.
+      role: membership.role,
+      tenant,
+      businesses: await this.memberships.list(userId),
+    };
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -626,6 +652,158 @@ export class AuthService {
     });
 
     return { accessToken, refreshToken };
+  }
+
+  /**
+   * The `user` object every session-issuing endpoint returns.
+   *
+   * ONE FUNCTION, BECAUSE THREE WAS ALREADY TWO TOO MANY. `login`, `register`
+   * and `switchBusiness` each built this by hand from `user.tenant` — the
+   * business the login was *created* under. Multi-company made that wrong in
+   * all three at once: the token was issued for the membership's business
+   * while the payload described the home one, so the app operated on the right
+   * books under the wrong name. `getMe` had the same defect and dev caught it
+   * there first. The lesson this codebase keeps relearning is that a value
+   * two places compute is a value that will disagree, so the session's
+   * business is computed here and nowhere else.
+   */
+  private async sessionUser(
+    user: { id: string; tenantId: string | null; name: string; email: string; role: string },
+    membership: { tenantId: string; role: string } | null,
+  ) {
+    const tenantId = membership?.tenantId ?? user.tenantId ?? null;
+
+    const tenant = tenantId
+      ? await this.prisma.tenant.findUnique({
+          where: { id: tenantId },
+          select: TENANT_PROFILE_SELECT,
+        })
+      : null;
+
+    return {
+      id: user.id,
+      tenantId,
+      name: user.name,
+      email: user.email,
+      // From the membership where there is one: a person may own one firm and
+      // only help with another.
+      role: membership?.role ?? user.role,
+      tenant,
+    };
+  }
+
+  // ─── Businesses this login can act for (roadmap Phase 4) ────────────────
+
+  /** The switcher's list. */
+  async businesses(userId: string) {
+    return this.memberships.list(userId);
+  }
+
+  /**
+   * Issues a session for another of this login's businesses.
+   *
+   * A fresh token pair rather than a mutable "current business" on the user
+   * row. The token *is* the answer to "which books am I in", so two tabs can
+   * sit in two businesses at once, and nothing can change which business a
+   * request belongs to after that request has started. A column would have
+   * made every in-flight request's tenant a race with a dropdown.
+   */
+  async switchBusiness(
+    userId: string,
+    tenantId: string,
+    meta: { userAgent?: string; ipAddress?: string },
+  ) {
+    const membership = await this.memberships.require(userId, tenantId);
+
+    const user = await this.prisma.user.findFirst({
+      where: { id: userId, isActive: true, deletedAt: null },
+      include: { tenant: true },
+    });
+    if (!user) throw new UnauthorizedException('User account not found.');
+
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+    });
+    if (!tenant || tenant.deletedAt) {
+      throw new UnauthorizedException('That business has been closed.');
+    }
+
+    const tokens = await this.generateTokens(
+      { ...user, tenantId: membership.tenantId, role: membership.role },
+      meta,
+    );
+
+    // The same `{ user, tokens }` shape login returns. A flat `...tokens` here
+    // would have been a different contract from the one endpoint the web auth
+    // store already knows how to read.
+    return {
+      user: await this.sessionUser(user, membership),
+      tokens,
+    };
+  }
+
+  /** Where this login lands at sign-in. */
+  async setDefaultBusiness(userId: string, tenantId: string) {
+    await this.memberships.setDefault(userId, tenantId);
+    return this.memberships.list(userId);
+  }
+
+  /**
+   * Adds a second business to an existing login.
+   *
+   * THE FEATURE, in one method: one proprietor, two firms, one password. Until
+   * now this took a second signup with a second email, because both
+   * user-creation paths refuse an address that already exists -- so people
+   * either used a plus-address or gave up and kept the second firm's books in
+   * a spreadsheet.
+   *
+   * Deliberately does NOT switch the session to the new business. Creating a
+   * firm and moving into it are two decisions, and a user who adds next year's
+   * company in March should not find their March invoices being raised against
+   * it because the form helpfully redirected them.
+   */
+  async createBusiness(
+    userId: string,
+    dto: { businessName: string; phone?: string },
+  ) {
+    const name = dto.businessName?.trim();
+    if (!name) {
+      throw new BadRequestException('A business needs a name.');
+    }
+
+    const user = await this.prisma.user.findFirst({
+      where: { id: userId, isActive: true, deletedAt: null },
+    });
+    if (!user) throw new UnauthorizedException('User account not found.');
+
+    const mine = await this.memberships.list(userId);
+    if (mine.some((m) => m.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new BadRequestException(
+        `You already have a business called "${name}". Two businesses with ` +
+          `the same name on one login is the fastest way to raise an invoice ` +
+          `from the wrong one.`,
+      );
+    }
+
+    const slug = await this.generateUniqueSlug(name);
+
+    const tenant = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.tenant.create({
+        data: { name, slug, phone: dto.phone ?? null },
+      });
+
+      await this.memberships.grant(userId, created.id, 'ADMIN', userId, tx);
+
+      return created;
+    });
+
+    return {
+      tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
+      businesses: await this.memberships.list(userId),
+      note:
+        'Created, and your session is still on the business you were in. ' +
+        'Switch to it when you are ready to start billing from it.',
+    };
   }
 
   private normaliseEmail(email: string): string {

@@ -16,6 +16,7 @@ import { RegisterDto } from './dto/register.dto';
 import { SendEmailOtpDto } from './dto/send-email-otp.dto';
 import { VerifyEmailOtpDto } from './dto/verify-email-otp.dto';
 import { CompletePasswordResetDto } from './dto/complete-password-reset.dto';
+import { CreateBusinessDto } from './dto/create-business.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { JwtAuthGuard, Public } from './guards/jwt-auth.guard';
@@ -118,6 +119,59 @@ export class AuthController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Retrieve current user profile' })
   async getMe(@CurrentUser() user: any) {
-    return this.authService.getMe(user.id);
+    // The business from the session, not from the user row: after switching
+    // to a second firm these differ, and this endpoint is what the whole web
+    // app renders its header, plan and feature flags from.
+    return this.authService.getMe(user.id, user.tenantId);
+  }
+
+  // ─── Businesses this login can act for (roadmap Phase 4) ────────────────
+
+  @Get('businesses')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'The businesses this login can act for' })
+  async businesses(@CurrentUser() user: any) {
+    return this.authService.businesses(user.id);
+  }
+
+  @Post('businesses')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Add another business to this login. Does not switch to it',
+  })
+  async createBusiness(
+    @CurrentUser() user: any,
+    @Body() dto: CreateBusinessDto,
+  ) {
+    return this.authService.createBusiness(user.id, dto);
+  }
+
+  @Post('businesses/:tenantId/switch')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Issue a session for another of this login businesses',
+  })
+  async switchBusiness(
+    @CurrentUser() user: any,
+    @Param('tenantId') tenantId: string,
+    @Req() req: any,
+  ) {
+    return this.authService.switchBusiness(user.id, tenantId, {
+      userAgent: req.headers?.['user-agent'],
+      ipAddress: req.ip,
+    });
+  }
+
+  @Post('businesses/:tenantId/default')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Where this login lands at sign-in' })
+  async setDefaultBusiness(
+    @CurrentUser() user: any,
+    @Param('tenantId') tenantId: string,
+  ) {
+    return this.authService.setDefaultBusiness(user.id, tenantId);
   }
 }

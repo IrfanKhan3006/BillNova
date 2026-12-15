@@ -853,6 +853,79 @@ statement up to that date), or not closed at all.
 ### Phase 4 — Enterprise and breadth · ~24+ weeks
 Multi-company and multi-branch; multi-currency; payroll and HR; CRM (leads, follow-ups, statements, WhatsApp and email automation); approval workflows; document management; notification centre; backup and restore; public API. Manufacturing and BOM last — least demand in the current tenant mix, highest cost, and blocked on fractional quantities anyway.
 
+#### Measured baseline, 15 December 2026 — read this before believing the scope above
+
+Measured first, as Phase 3 was, because this document has been wrong about what
+exists in every phase so far. What is actually there:
+
+| Phase 4 item | Actual state |
+|---|---|
+| Multi-company | **Nothing.** `User.tenantId` is a single nullable FK, and *both* user-creation paths refuse an email that already exists anywhere — the comment on one says "login is by email alone, so it must be unique across all active accounts". So one proprietor with two firms needed two logins and two passwords. |
+| "Manage Business" | Not multi-company. A read-only mirror of the platform-admin figures, gated by a **hard-coded tenant-id allowlist** in `apps/web/app/lib/manageBusiness.ts`. |
+| `TenantsController` | A stub. `GET /tenants` returns `{ module: 'Tenants', status: 'Working' }`. |
+| Branches | Only warehouses, and those are stock-only by design — a warehouse deliberately has no ledger. |
+| Roles | Still the coarse `Role` enum §6 said must be refined *before* vouchers, period close and payroll ship. Two of those three have now shipped. **Open debt, not Phase 4 scope.** |
+
+**The measurement that decided the order of work:** 186 endpoints read the
+tenant from `@CurrentUser()`, and every one of them gets it from a single
+function — the JWT strategy's `validate`. The active business is therefore
+decided in *one place* for the whole API, and switching businesses is
+re-issuing a token rather than touching forty modules. That is why
+multi-company is first: it is structurally cheaper now than after payroll and
+CRM are built against a single-company shape, exactly as cost centres were
+cheap because the dimension was already on the line.
+
+Dev data at the time: 16 tenants, 21 active users, 16 ADMINs (one per tenant),
+4 team USERs, 1 SUPER_ADMIN with no tenant, and **no email on more than one
+user row** — consistent with the application-level rule, and it means the
+feature is net-new rather than a migration of anyone's existing workaround.
+
+#### Multi-company — built 15 December 2026
+
+`TenantMembership` (userId, tenantId, role, isDefault, isActive), backfilled in
+the same migration from `users` so there is no window in which a login exists
+with no access. 24 memberships for 24 users-with-a-business, one default each,
+roles identical, nothing disagreeing with its user row.
+
+**What is authoritative, written down once.** A membership decides access and
+the role *within that business* — a person is ADMIN of the firm they own and
+may be only a USER in their brother's. `User.tenantId` and `User.role` keep
+their rows and now mean one narrower thing each: the business the login was
+created under, and the role it was created with. Nothing reads them for
+authorisation. That boundary is stated on the model, in the service and in the
+JWT strategy, because two sources of truth for "may this person post to these
+books" would be the worst instance yet of the pattern this codebase has been
+bitten by seven times.
+
+**The session is the token, not a column.** `POST /auth/businesses/:id/switch`
+issues a fresh token pair. A mutable "current business" on the user row would
+have made every in-flight request's tenant a race with a dropdown; a token
+cannot change which books a request belongs to after that request has started,
+and two tabs can sit in two businesses at once.
+
+**The same defect in four places, which is the finding worth keeping.** `login`,
+`register`, `switchBusiness` and `getMe` each built the session payload by hand
+from `user.tenant` — the business the login was *created* under. Multi-company
+made all four wrong at once in the nastiest possible way: the token was issued
+for the right business while the payload named the wrong one, so the app
+operated correctly on business B under business A's name, plan and feature
+flags. Nothing looked broken. Dev caught it in `getMe` first, and only then in
+the other three. They now share one `sessionUser`, and `refresh` reads the
+business off the refresh-token row rather than the user row — otherwise a
+switched session would be thrown back to its home business at whatever moment
+the access token happened to expire.
+
+**Verified on dev, end to end.** A new login gets its membership in the same
+transaction as the user. A second firm is added without moving the session —
+creating a business and moving into it are two decisions, and a user who adds
+next year's company in March should not find March's invoices being raised
+against it. A duplicate business name on one login is refused. Switching gives
+a token that sees a different set of books: writing a customer, a product and
+an invoice into the second firm left the first with zero of each, and the
+second firm's invoice numbering started at INV-00001. A business the login does
+not belong to is refused with 403. Accounting's own per-business gate still
+applies. After a refresh, the session is still on the business it was on.
+
 **Full document, solo: ~66–79 focused weeks ≈ 15–18 months.** Phases 0+1 alone: **~14–19 weeks ≈ 4–5 months.**
 
 ---

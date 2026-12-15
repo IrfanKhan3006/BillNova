@@ -171,6 +171,7 @@ model Tenant {
   costCentres       CostCentre[]
   budgets           Budget[]
   stockClosings     StockClosing[]
+  memberships       TenantMembership[]
 
   @@map("tenants")
 }
@@ -212,9 +213,67 @@ model User {
   tenant             Tenant?              @relation(fields: [tenantId], references: [id])
   refreshTokens      RefreshToken[]
   passwordResetLinks PasswordResetToken[]
+  memberships        TenantMembership[]
 
   @@unique([tenantId, email])
   @@map("users")
+}
+
+/// Which businesses a login can act for (roadmap Phase 4, multi-company).
+///
+/// WHY A JOIN TABLE AND NOT A SECOND `tenantId` ON THE USER
+///
+/// One proprietor with two firms is the ordinary Indian SMB shape, and until
+/// now it took two logins with two passwords, because `User.tenantId` is a
+/// single column and both creation paths refuse an email that already exists.
+/// A membership row per business is the only structure that lets one person,
+/// one password and one session act for several of them.
+///
+/// WHAT IS AUTHORITATIVE, SAID ONCE SO IT CANNOT DRIFT
+///
+/// This table decides *access*, and `role` here decides *what they may do in
+/// that business* — a person is ADMIN of the firm they own and may be only a
+/// USER in their brother's. `User.role` and `User.tenantId` stay exactly where
+/// they are, and they now mean one narrower thing each: the tenant the login
+/// was created under, and the role it was created with. They are the seed of
+/// the first membership and the default business at sign-in, and nothing
+/// reads them for authorisation. That boundary is written down because this
+/// codebase has now been bitten seven times by a column that two things wrote
+/// and nothing reconciled; two sources of truth for "may this person post to
+/// these books" would be the worst instance yet.
+model TenantMembership {
+  id       String @id @default(uuid())
+  userId   String
+  tenantId String
+
+  /// What they may do in THIS business. Not copied from `User.role` after the
+  /// backfill — it is this row that the JWT strategy reads.
+  role Role @default(USER)
+
+  /// The business this login lands in at sign-in. Exactly one per user,
+  /// enforced in the service rather than the schema, because "exactly one true
+  /// per group" is not expressible as a Postgres constraint without a partial
+  /// unique index that fights every reassignment.
+  isDefault Boolean @default(false)
+
+  /// Revoking access without deleting the history of who had it.
+  isActive Boolean @default(true)
+
+  /// Who added them, for the audit question this table will eventually be
+  /// asked: how did this person come to see these books.
+  invitedById String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([userId, tenantId])
+  @@index([userId, isActive])
+  @@index([tenantId, isActive])
+  @@map("tenant_memberships")
 }
 
 model RefreshToken {
