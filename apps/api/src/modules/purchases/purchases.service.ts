@@ -64,6 +64,14 @@ function toPurchaseItemData(line: ComputedLine) {
     cessRate: line.cessRate,
     cessAmount: line.cessAmount,
     uqc: line.uqc,
+
+    // A purchase is where a lot is born. The batch number and expiry printed
+    // on the supplier's bill are the only authority on what they are, and
+    // they exist only while someone is looking at the goods.
+    warehouseId: line.warehouseId,
+    batchNumber: line.batchNumber,
+    serialNumber: line.serialNumber,
+    expiryDate: line.expiryDate,
   };
 }
 
@@ -290,6 +298,10 @@ export class PurchasesService {
       });
 
       const products = await loadProductMap(tx, tenantId, items);
+
+      // Refused rather than warned: a lot's batch and expiry are only
+      // knowable while the goods are in front of someone.
+      this.stock.assertTrackingSatisfied(products, items);
       const totals = computeDocumentTotals(
         items,
         (item) => products.get(String(item.productId || '').trim()) || null,
@@ -395,6 +407,13 @@ export class PurchasesService {
             qty: item.qty,
             price: item.price,
             sourceItemId: item.id,
+            // A purchase is where a lot is born: the batch number and expiry
+            // on the supplier's bill are the only authority on what they are,
+            // and if they are not captured here they cannot be recovered.
+            warehouseId: item.warehouseId,
+            batchNumber: item.batchNumber,
+            serialNumber: item.serialNumber,
+            expiryDate: item.expiryDate,
           })),
           type: 'PURCHASE',
           direction: 'IN',

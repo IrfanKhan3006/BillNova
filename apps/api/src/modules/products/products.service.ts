@@ -128,6 +128,15 @@ export class ProductsService {
         // and only surfaced eight months later, when a return was rejected.
         hsnCode: gst.hsnCode,
         isService: data.isService ?? false,
+
+        // Inventory tracking. 'NONE' is the default and the right answer for
+        // most products -- asking for a batch on everything teaches the user
+        // to type "-" into the box, which fills the column with data that
+        // looks real and is not.
+        trackingMode: data.trackingMode ?? 'NONE',
+        tracksExpiry: data.tracksExpiry ?? false,
+        reorderLevel: data.reorderLevel ?? null,
+        reorderQuantity: data.reorderQuantity ?? null,
       },
     });
   }
@@ -160,6 +169,17 @@ export class ProductsService {
         stock: data.stock,
         ...gstPatch,
         isService: data.isService !== undefined ? data.isService : undefined,
+
+        trackingMode:
+          data.trackingMode !== undefined ? data.trackingMode : undefined,
+        tracksExpiry:
+          data.tracksExpiry !== undefined ? data.tracksExpiry : undefined,
+        // null is meaningful here -- it switches the reorder alert off -- so
+        // it must pass through, and only `undefined` means "leave alone".
+        reorderLevel:
+          data.reorderLevel !== undefined ? data.reorderLevel : undefined,
+        reorderQuantity:
+          data.reorderQuantity !== undefined ? data.reorderQuantity : undefined,
       },
     });
   }

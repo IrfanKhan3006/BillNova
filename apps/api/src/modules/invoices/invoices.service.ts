@@ -62,6 +62,13 @@ function toInvoiceItemData(line: ComputedLine) {
     cessRate: line.cessRate,
     cessAmount: line.cessAmount,
     uqc: line.uqc,
+
+    // The lot this line took stock from. Persisted so the movement can name
+    // it and so a reprint of the bill still shows which batch was sold.
+    warehouseId: line.warehouseId,
+    batchNumber: line.batchNumber,
+    serialNumber: line.serialNumber,
+    expiryDate: line.expiryDate,
   };
 }
 
@@ -341,6 +348,11 @@ export class InvoicesService {
       // Shared with every other document type, so an invoice, the sales order
       // it came from and a credit note against it all round identically.
       const products = await loadProductMap(tx, tenantId, items);
+
+      // A batch-tracked line saved with no batch number can never be traced
+      // to a lot again -- the information existed only while someone was
+      // looking at the goods. So this refuses the save rather than warning.
+      this.stock.assertTrackingSatisfied(products, items);
       const totals = computeDocumentTotals(
         items,
         (item) => products.get(String(item.productId || '')) || null,
@@ -516,6 +528,14 @@ export class InvoicesService {
             qty: item.qty,
             price: item.price,
             sourceItemId: item.id,
+            // The lot, the unit and the location this line took stock from.
+            // Until now these were always null on the movement, because no
+            // document line could carry them -- the columns existed and
+            // nothing wrote to them.
+            warehouseId: item.warehouseId,
+            batchNumber: item.batchNumber,
+            serialNumber: item.serialNumber,
+            expiryDate: item.expiryDate,
           })),
           type: 'SALE',
           direction: 'OUT',

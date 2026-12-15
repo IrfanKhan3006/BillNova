@@ -10,7 +10,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { IsString, IsOptional, IsNumber, IsBoolean } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsNumber,
+  IsBoolean,
+  IsIn,
+} from 'class-validator';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { Role } from '@prisma/client';
@@ -74,6 +80,26 @@ class CreateProductDto {
   @IsOptional()
   @IsBoolean()
   isService?: boolean;
+
+  // ─── Inventory tracking (roadmap Phase 3) ─────────────────────────────────
+  // How closely this product's units are followed, and when to reorder.
+  // Per product, because one counter sells medicines that have a batch and an
+  // expiry alongside chargers that have neither.
+  @IsOptional()
+  @IsIn(['NONE', 'BATCH', 'SERIAL'])
+  trackingMode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  tracksExpiry?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  reorderLevel?: number;
+
+  @IsOptional()
+  @IsNumber()
+  reorderQuantity?: number;
 }
 
 class UpdateProductDto {
@@ -124,6 +150,26 @@ class UpdateProductDto {
   @IsOptional()
   @IsBoolean()
   isService?: boolean;
+
+  // ─── Inventory tracking (roadmap Phase 3) ─────────────────────────────────
+  // How closely this product's units are followed, and when to reorder.
+  // Per product, because one counter sells medicines that have a batch and an
+  // expiry alongside chargers that have neither.
+  @IsOptional()
+  @IsIn(['NONE', 'BATCH', 'SERIAL'])
+  trackingMode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  tracksExpiry?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  reorderLevel?: number;
+
+  @IsOptional()
+  @IsNumber()
+  reorderQuantity?: number;
 }
 
 @ApiTags('Products')

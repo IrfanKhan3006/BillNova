@@ -516,10 +516,10 @@ Phase 2's most repeated lesson was that **this document has been wrong about wha
 
 | Phase 3 item | Actual state |
 |---|---|
-| Warehouses | **Model exists** — `Warehouse`, with `StockMovement.warehouseId` and a `(tenantId, warehouseId, productId)` index. Referenced by `stock.service.ts` |
-| Batch, expiry, serial tracking | **Columns exist** on `StockMovement`, with a comment saying nothing writes them yet and they are there so Phase 3 need not rewrite the table |
-| Stock valuation | `StockMovement.rate` already captured per movement — cost in, price out — explicitly for FIFO or weighted average |
-| Stock transfers and adjustments | The movement `type` vocabulary already reserves `TRANSFER_IN`, `TRANSFER_OUT`, `ADJUSTMENT` |
+| Warehouses | **Done** — CRUD at `/stock/warehouses`, with per-warehouse quantity derived from the movements. A warehouse that still holds stock cannot be deleted. Deliberately *not* given its own ledger, unlike a bank account: stock in two godowns is one Stock-in-Hand figure, and splitting it would invite reconciling halves against a single physical total |
+| Batch, expiry, serial tracking | **Done** — `Product.trackingMode` (NONE/BATCH/SERIAL) and `tracksExpiry` decide what each line must carry; the five line-item tables gained `warehouseId`, `batchNumber`, `serialNumber`, `expiryDate`, and every document now passes them to the movement. A batch-tracked line with no batch is **refused**, not warned: the information exists only while someone is looking at the goods |
+| Stock valuation | **Done** — `valueStock` does FIFO layers and weighted average, at `/stock/valuation`. Values at cost and never at selling price: an outward movement carries what it sold for, and taking that would write stock up to its margin |
+| Stock transfers and adjustments | **Done** — one `StockDocument` covering TRANSFER, ADJUSTMENT and JOURNAL. A transfer is value-neutral by construction (see below). An adjustment with no reason is refused. None of them posts to the money ledger yet, and `postedAt` is there for the pass that closes R9 |
 | Expense and bank groups in the chart | `DIRECT_EXPENSES`, `INDIRECT_EXPENSES`, `BANK_ACCOUNTS`, `CASH_IN_HAND`, `FIXED_ASSETS`, `LOANS` all seeded |
 | Vendor payments | Exist, with period locking |
 | A single posting entry point | Phase 1. Anything new posts through `PostingService` or not at all |
@@ -588,6 +588,46 @@ Verified on dev: a blocked bill of ₹1,000 + ₹180 IGST leaves Purchase Accoun
 | Reconciliation | **Done** — suggestions scored by amount/date/reference, one entry matchable to one line only, ignore and undo-import. **Importing and matching post nothing**: the journal is untouched by the whole flow, which is the point. The summary compares the book balance to the bank's own printed closing balance, never to a sum of the imported lines — see the note below |
 | Cheque and PDC | **Done** — a cheque has two dates and the system keeps both. An inward cheque posts to Cheques-in-Hand, never to a bank, until the bank credits it; clearing is its own entry on the bank's date; bouncing puts the debt back on the party. **A post-dated cheque posts nothing at all** until it is presented. See the note below |
 | Banking UI | **Done** — `/banking`, three tabs: accounts, reconciliation, cheques and PDCs |
+
+### Stock: the three things dev caught
+
+**A transfer must not revalue stock.** The first version used the rate typed
+on the transfer line for both legs, and moving 30 units between two of our own
+godowns changed total stock value by 300 — because the rate someone typed was
+not what the stock had cost. A transfer that silently revalues inventory is
+the misstatement the valuation code goes to some length to avoid everywhere
+else, and it would do it on an operation a user thinks of as carrying a box
+across a yard. Each leg is now written per allocated lot, at that lot's own
+cost, so the two legs are value-identical by construction rather than by
+arithmetic that has to be got right. Proven on dev: a transfer sent with
+`rate: 999` left both the quantity and the value unchanged.
+
+**A transfer out of a warehouse that does not hold the stock is refused.** A
+sale may legitimately go short — goods arrive before the paperwork — but you
+cannot carry a box out of an empty godown, and allowing it would leave one
+warehouse permanently negative and the other holding stock from nowhere.
+
+**Nothing ever called `seedOpeningBalances`.** `Product.stock` carried history
+from before the movement ledger existed, F3 never wrote a baseline, and no
+script invoked the method that would have. So every valuation report saw only
+what had traded since F3 shipped. Worse, the method as written seeded
+`product.stock` wholesale — correct the day it was written, wrong now, because
+it would double-count everything traded since. It now seeds `cached −
+sum(movements)`: the part of the counter the ledger cannot explain.
+
+It also **refuses to seed a negative gap**. 22 products on dev had a counter
+below their ledger — tour packages and service charges, sold but never
+received. "Opening −1" would assert the business began owing a unit it never
+had, in the one table that is never corrected. They are reported for a human
+to decide: mark them services, or record the missing purchases.
+
+**This is the sixth time** a column or capability existed and nothing used it:
+the UQC columns, the place-of-supply basis, `isReserved`, `Ledger.openingBalance`,
+`seed`'s unreachable additive path, and now `seedOpeningBalances` plus the
+batch/serial/expiry columns themselves. The shape is always the same — the
+schema anticipated a feature, the feature arrived, and the wiring between them
+was never checked. Worth a standing rule: **when a Phase lands a column "for
+later", the later work starts by grepping for who writes it.**
 
 ### Cheques: two dates, and the one that is not money yet
 

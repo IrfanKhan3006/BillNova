@@ -1,17 +1,24 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 
 import {
   Decimal,
   StockDirection,
   StockMovementType,
   StockSourceType,
+  TrackingPolicy,
+  allocateIssue,
+  batchesOnHand,
+  expiryBuckets,
   onHand,
   onHandAsOn,
   onHandByProduct,
   quantitiesEqual,
   signedQuantity,
+  reorderStatus,
   toAmount,
   toQuantity,
+  trackingProblems,
+  valueStock,
 } from '@billnova/billing-engine';
 
 import { PrismaService } from '../../database/prisma.service';
@@ -368,13 +375,52 @@ export class StockService {
       existing.map((m: { productId: string }) => m.productId),
     );
 
+    // WHY THE OPENING QUANTITY IS THE GAP AND NOT THE COUNTER
+    //
+    // This used to seed `product.stock` wholesale, which was right on the day
+    // it was written -- before F3, no movements existed, so the counter *was*
+    // the opening balance. It is wrong now. Every sale and purchase since F3
+    // shipped has appended a movement and incremented the counter, so seeding
+    // the counter would count those movements twice and overstate stock by
+    // however much has traded since.
+    //
+    // The opening balance is therefore what the counter holds that the ledger
+    // cannot explain: `cached - sum(movements)`. On a tenant with no
+    // movements that is the counter, exactly as before; on a tenant that has
+    // been trading it is the pre-ledger history and nothing else. Seeding it
+    // makes the two agree by construction, which is the only thing this
+    // method is for.
+    const sums = await tx.stockMovement.groupBy({
+      by: ['productId'],
+      where: { tenantId, productId: { in: products.map((p: any) => p.id) } },
+      _sum: { quantity: true },
+    });
+    const ledgerByProduct = new Map<string, any>(
+      sums.map((row: any) => [row.productId, toQuantity(row._sum.quantity ?? 0)]),
+    );
+
     let seeded = 0;
+    let unexplainedShortfalls = 0;
 
     for (const product of products) {
       if (alreadySeeded.has(product.id)) continue;
 
-      const quantity = toQuantity(product.stock);
+      const cached = toQuantity(product.stock);
+      const ledger = ledgerByProduct.get(product.id) ?? toQuantity(0);
+      const quantity = toQuantity(cached.minus(ledger));
+
+      // Nothing unexplained: the ledger already accounts for the counter.
       if (quantity.isZero()) continue;
+
+      // A negative gap is not an opening balance. It means the counter was
+      // decremented for something never received -- usually a service left
+      // marked stockable. "Opening -1" would assert the business began owing
+      // a unit it never had, in the one table that is never corrected. Left
+      // for a human to decide: mark it a service, or record the purchases.
+      if (quantity.isNegative()) {
+        unexplainedShortfalls += 1;
+        continue;
+      }
 
       await tx.stockMovement.create({
         data: {
@@ -395,6 +441,188 @@ export class StockService {
       seeded += 1;
     }
 
-    return { products: products.length, seeded };
+    return { products: products.length, seeded, unexplainedShortfalls };
+  }
+
+  /**
+   * The tracking policy for a product, as the engine wants it.
+   *
+   * Defaults to no tracking for anything unrecognised, because a product row
+   * written before these columns existed has `trackingMode` 'NONE' and that
+   * is the honest answer for it.
+   */
+  policyFor(product: any): TrackingPolicy {
+    const mode = String(product?.trackingMode ?? 'NONE').toUpperCase();
+    return {
+      mode: mode === 'BATCH' || mode === 'SERIAL' ? mode : 'NONE',
+      tracksExpiry: Boolean(product?.tracksExpiry),
+    };
+  }
+
+  /**
+   * Refuses a document whose lines do not carry what their products require.
+   *
+   * WHY THIS REFUSES RATHER THAN WARNS
+   *
+   * A batch-tracked line saved without a batch number is a row that can never
+   * be traced back to a lot. There is no later migration that can recover
+   * what the batch was -- the information only existed in the moment someone
+   * was looking at the goods. A recall, an expiry write-off and a drug
+   * inspector's register all become impossible for that line, permanently.
+   * So this is the one stock rule that blocks a save.
+   *
+   * Services are named in the message because a user who sells both tracked
+   * and untracked products needs to know which line to fix.
+   */
+  assertTrackingSatisfied(
+    products: Map<string, any>,
+    lines: StockLine[],
+  ): void {
+    const problems: string[] = [];
+
+    for (const [index, line] of lines.entries()) {
+      const id = String(line.productId ?? '').trim();
+      if (!id) continue;
+
+      const product = products.get(id);
+      // A service has no stock, so it has nothing to track.
+      if (!product || product.isService) continue;
+
+      const found = trackingProblems(this.policyFor(product), {
+        quantity: toQuantity(line.qty ?? 0),
+        batchNumber: line.batchNumber,
+        serialNumber: line.serialNumber,
+        expiryDate: line.expiryDate,
+      });
+
+      for (const problem of found) {
+        problems.push(`Line ${index + 1} (${product.name}): ${problem}`);
+      }
+    }
+
+    if (problems.length > 0) throw new BadRequestException(problems.join(' '));
+  }
+
+  /** Every movement for one product, oldest first, for the lot derivations. */
+  private async movementsFor(
+    tenantId: string,
+    productId: string,
+    tx: Db = this.prisma,
+  ) {
+    const rows = await tx.stockMovement.findMany({
+      where: { tenantId, productId },
+      orderBy: { date: 'asc' },
+    });
+
+    return rows.map((m: any) => ({
+      productId: m.productId,
+      quantity: toQuantity(m.quantity),
+      rate: toAmount(m.rate),
+      type: m.type,
+      sourceType: m.sourceType,
+      sourceId: m.sourceId,
+      date: m.date,
+      warehouseId: m.warehouseId,
+      batchNumber: m.batchNumber,
+      serialNumber: m.serialNumber,
+      expiryDate: m.expiryDate,
+    }));
+  }
+
+  /** The lots of one product that still hold stock, soonest expiry first. */
+  async lotsForProduct(tenantId: string, productId: string) {
+    return batchesOnHand(await this.movementsFor(tenantId, productId));
+  }
+
+  /**
+   * Which lots an issue should come out of. Suggests; does not reserve.
+   *
+   * Nothing is locked, because a suggestion that held stock would need
+   * releasing when a half-finished bill was abandoned, and an abandoned bill
+   * is the normal case. Two users billing the same last unit is a real race,
+   * and it shows up as a negative lot, which the lot report surfaces.
+   */
+  async suggestAllocation(
+    tenantId: string,
+    productId: string,
+    required: number | string,
+    options: { warehouseId?: string | null; asOn?: Date } = {},
+  ) {
+    const lots = await this.lotsForProduct(tenantId, productId);
+    return allocateIssue(lots, required, options);
+  }
+
+  /** What the stock of one product is worth. */
+  async valueProduct(
+    tenantId: string,
+    productId: string,
+    method: 'FIFO' | 'WEIGHTED_AVERAGE' = 'FIFO',
+  ) {
+    return valueStock(await this.movementsFor(tenantId, productId), method);
+  }
+
+  /** Lots of one product, grouped by how close they are to expiring. */
+  async expiryForProduct(
+    tenantId: string,
+    productId: string,
+    asOn: Date = new Date(),
+  ) {
+    return expiryBuckets(await this.lotsForProduct(tenantId, productId), asOn);
+  }
+
+  /** Reorder status for one product, counting what is already on order. */
+  async reorderForProduct(tenantId: string, productId: string) {
+    const [product, onOrder] = await Promise.all([
+      this.prisma.product.findFirst({
+        where: { id: productId, tenantId, deletedAt: null },
+      }),
+      this.quantityOnOrder(tenantId, productId),
+    ]);
+    if (!product) return null;
+
+    return reorderStatus({
+      onHand: await this.onHandForProduct(tenantId, productId),
+      reorderLevel: product.reorderLevel,
+      reorderQuantity: product.reorderQuantity,
+      onOrder,
+    });
+  }
+
+  /**
+   * How much of a product is on an open purchase order.
+   *
+   * Counted so a reorder alert does not fire for stock that has already been
+   * ordered -- an alert repeated every day for an order placed last week is
+   * one the user learns to ignore, taking the real alerts with it.
+   */
+  async quantityOnOrder(tenantId: string, productId: string): Promise<Decimal> {
+    const rows = await this.prisma.purchaseOrderItem.findMany({
+      where: {
+        productId,
+        purchaseOrder: {
+          tenantId,
+          deletedAt: null,
+          // Placed and not yet fully received. A DRAFT order is excluded:
+          // nobody has promised to send it, so it is not incoming stock.
+          //
+          // A PARTIALLY_RECEIVED order is counted in full, which over-counts
+          // by whatever has already arrived. Said plainly rather than hidden:
+          // the effect is that a reorder alert can stay quiet slightly longer
+          // than it should on a part-delivered order. Fixing it properly
+          // needs a received-quantity column on the order line, which does
+          // not exist; over-counting is the safer of the two errors, since
+          // the alternative double-counts stock that is both on the shelf and
+          // on the order.
+          status: { in: ['SENT', 'APPROVED', 'PARTIALLY_RECEIVED'] },
+        },
+      },
+      select: { qty: true },
+    });
+
+    return rows.reduce<Decimal>(
+      (total, r: any) => toQuantity(total.plus(toQuantity(r.qty))),
+      toQuantity(0),
+    );
   }
 }
+

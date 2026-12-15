@@ -167,6 +167,7 @@ model Tenant {
   journalLines      JournalLine[]
   postingMapEntries PostingMapEntry[]
   chequeInstruments ChequeInstrument[]
+  stockDocuments    StockDocument[]
 
   @@map("tenants")
 }
@@ -316,7 +317,7 @@ model ProductCategory {
 }
 
 model Product {
-  id            String    @id @default(uuid())
+  id            String  @id @default(uuid())
   tenantId      String
   categoryId    String?
   name          String
@@ -324,8 +325,8 @@ model Product {
   barcode       String?
   hsnCode       String?
   description   String?
-  salesPrice    Decimal   @default(0) @db.Decimal(18, 2)
-  purchasePrice Decimal   @default(0) @db.Decimal(18, 2)
+  salesPrice    Decimal @default(0) @db.Decimal(18, 2)
+  purchasePrice Decimal @default(0) @db.Decimal(18, 2)
   // Tax percentage, e.g. 18 for 18% GST.
   //
   // The `@db.Decimal(9, 4)` used to sit at the end of the trailing comment on
@@ -334,13 +335,39 @@ model Product {
   // client disagreed: Prisma mapped a bare `Decimal` to DECIMAL(65,30). This
   // was the one real drift in the Phase 0 schema and the comment is why the
   // audit missed it -- `grep '@db.Decimal'` matched the line.
-  taxRate       Decimal   @default(0) @db.Decimal(9, 4)
-  unit          String    @default("PCS") // PCS, BOX, KG, LTR etc.
-  stock         Decimal   @default(0) @db.Decimal(18, 4)
-  isService     Boolean   @default(false)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  deletedAt     DateTime?
+  taxRate       Decimal @default(0) @db.Decimal(9, 4)
+  unit          String  @default("PCS") // PCS, BOX, KG, LTR etc.
+  stock         Decimal @default(0) @db.Decimal(18, 4)
+  isService     Boolean @default(false)
+
+  /// How closely this product's units are tracked: "NONE" | "BATCH" |
+  /// "SERIAL".
+  ///
+  /// Per product, not per tenant, because one counter sells paracetamol
+  /// strips and phone chargers. The strips have a batch and an expiry a drug
+  /// inspector can demand; the chargers have neither and never will. Asking
+  /// for a batch on every line teaches the user to type "-" into the box,
+  /// which leaves a column full of data that looks real and is not.
+  ///
+  /// SERIAL implies one unit per line, which the engine enforces: two units
+  /// cannot share a serial number.
+  trackingMode String @default("NONE")
+
+  /// Whether a line must carry an expiry date. Asked separately from the
+  /// batch, because a lot may or may not perish -- paint has a batch and no
+  /// meaningful expiry.
+  tracksExpiry Boolean @default(false)
+
+  /// Below this, the product wants reordering. Zero or null means no alert,
+  /// which is the default: an alert nobody asked for is an alert that gets
+  /// switched off along with the ones that mattered.
+  reorderLevel    Decimal?  @db.Decimal(18, 4)
+  /// How much to order when it fires. Absent means "enough to reach the
+  /// level"; set it when the supplier sells in cases of 24.
+  reorderQuantity Decimal?  @db.Decimal(18, 4)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
 
   tenant               Tenant                @relation(fields: [tenantId], references: [id])
   category             ProductCategory?      @relation(fields: [categoryId], references: [id])
@@ -353,6 +380,7 @@ model Product {
   debitNoteItems       DebitNoteItem[]
   challanItems         DeliveryChallanItem[]
   stockMovements       StockMovement[]
+  stockDocumentItems   StockDocumentItem[]
 
   @@map("products")
 }
@@ -495,6 +523,21 @@ model InvoiceItem {
   cessRate     Decimal @default(0) @db.Decimal(9, 4)
   cessAmount   Decimal @default(0) @db.Decimal(18, 2)
   uqc          String?
+
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Which lot, which unit, which location this line moved. `StockMovement`
+  // has carried these columns since Phase 0 and `StockService` has always
+  // accepted them -- but no document line could supply them, so every
+  // movement ever written has them null. These are the columns that close
+  // that gap.
+  //
+  // Nullable, and null is correct for an untracked product: a shop selling
+  // phone chargers has nothing to put here. The engine decides what a given
+  // product must carry, from `Product.trackingMode`.
+  warehouseId  String?
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
 
   invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product Product? @relation(fields: [productId], references: [id])
@@ -685,6 +728,21 @@ model PurchaseInvoiceItem {
   cessRate     Decimal @default(0) @db.Decimal(9, 4)
   cessAmount   Decimal @default(0) @db.Decimal(18, 2)
   uqc          String?
+
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Which lot, which unit, which location this line moved. `StockMovement`
+  // has carried these columns since Phase 0 and `StockService` has always
+  // accepted them -- but no document line could supply them, so every
+  // movement ever written has them null. These are the columns that close
+  // that gap.
+  //
+  // Nullable, and null is correct for an untracked product: a shop selling
+  // phone chargers has nothing to put here. The engine decides what a given
+  // product must carry, from `Product.trackingMode`.
+  warehouseId  String?
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
 
   purchaseInvoice PurchaseInvoice @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Cascade)
   product         Product?        @relation(fields: [productId], references: [id])
@@ -1300,6 +1358,21 @@ model CreditNoteItem {
   cessAmount     Decimal @default(0) @db.Decimal(18, 2)
   uqc            String?
 
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Which lot, which unit, which location this line moved. `StockMovement`
+  // has carried these columns since Phase 0 and `StockService` has always
+  // accepted them -- but no document line could supply them, so every
+  // movement ever written has them null. These are the columns that close
+  // that gap.
+  //
+  // Nullable, and null is correct for an untracked product: a shop selling
+  // phone chargers has nothing to put here. The engine decides what a given
+  // product must carry, from `Product.trackingMode`.
+  warehouseId  String?
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
+
   creditNote CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
   product    Product?   @relation(fields: [productId], references: [id])
 
@@ -1418,6 +1491,21 @@ model DebitNoteItem {
   cessRate       Decimal @default(0) @db.Decimal(9, 4)
   cessAmount     Decimal @default(0) @db.Decimal(18, 2)
   uqc            String?
+
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Which lot, which unit, which location this line moved. `StockMovement`
+  // has carried these columns since Phase 0 and `StockService` has always
+  // accepted them -- but no document line could supply them, so every
+  // movement ever written has them null. These are the columns that close
+  // that gap.
+  //
+  // Nullable, and null is correct for an untracked product: a shop selling
+  // phone chargers has nothing to put here. The engine decides what a given
+  // product must carry, from `Product.trackingMode`.
+  warehouseId  String?
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
 
   debitNote DebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
   product   Product?  @relation(fields: [productId], references: [id])
@@ -1548,6 +1636,21 @@ model DeliveryChallanItem {
   cessAmount     Decimal @default(0) @db.Decimal(18, 2)
   uqc            String?
 
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Which lot, which unit, which location this line moved. `StockMovement`
+  // has carried these columns since Phase 0 and `StockService` has always
+  // accepted them -- but no document line could supply them, so every
+  // movement ever written has them null. These are the columns that close
+  // that gap.
+  //
+  // Nullable, and null is correct for an untracked product: a shop selling
+  // phone chargers has nothing to put here. The engine decides what a given
+  // product must carry, from `Product.trackingMode`.
+  warehouseId  String?
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
+
   challan DeliveryChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)
   product Product?        @relation(fields: [productId], references: [id])
 
@@ -1593,8 +1696,10 @@ model Warehouse {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  tenant    Tenant          @relation(fields: [tenantId], references: [id])
-  movements StockMovement[]
+  tenant             Tenant          @relation(fields: [tenantId], references: [id])
+  movements          StockMovement[]
+  stockDocumentsFrom StockDocument[] @relation("StockDocumentFrom")
+  stockDocumentsTo   StockDocument[] @relation("StockDocumentTo")
 
   @@unique([tenantId, name])
   @@map("warehouses")
@@ -2442,4 +2547,102 @@ model ChequeInstrument {
   @@index([tenantId, status])
   @@index([tenantId, instrumentDate])
   @@map("cheque_instruments")
+}
+
+/// A movement of stock between two warehouses, or into/out of the business
+/// for a reason that is not a sale or a purchase.
+///
+/// WHY ONE MODEL FOR THREE THINGS
+///
+/// A transfer, a stock journal and an adjustment are the same shape: lines of
+/// product and quantity, a date, a reason, and no customer or supplier. What
+/// differs is only where the stock comes from and goes to:
+///
+///   TRANSFER   -- out of one warehouse, into another. Two movements per
+///                 line, same source, netting to zero. Stock has moved, not
+///                 changed: the quantity on hand for the business is
+///                 untouched, which is why a transfer has no value effect on
+///                 the Balance Sheet and posts nothing to the ledger.
+///   ADJUSTMENT -- a physical count disagrees with the ledger. One movement
+///                 per line, the difference, in one warehouse.
+///   JOURNAL    -- consumption, production, scrap, samples. Stock genuinely
+///                 leaves or enters the business for a reason with no
+///                 document behind it.
+///
+/// WHAT THIS DOES NOT DO, AND WHY
+///
+/// None of these post to the money ledger yet. An adjustment that writes off
+/// 50,000 of stock *is* a loss and belongs in the P&L, and a stock journal
+/// consuming raw material into finished goods moves value between two asset
+/// heads. Both need the inventory-to-Balance-Sheet link (roadmap R9, closing
+/// stock), which is not built, and posting them against a chart no accountant
+/// has reviewed (R6) would put a wrong number in the P&L rather than no
+/// number. The stock ledger is correct and complete from today; the money
+/// side follows when R9 and R6 are closed. The `postedAt` column is here so
+/// that pass can find what it has not yet posted.
+model StockDocument {
+  id       String @id @default(uuid())
+  tenantId String
+
+  /// "TRANSFER" | "ADJUSTMENT" | "JOURNAL"
+  type String
+
+  /// Human-facing number, from `number_series`.
+  number String
+  date   DateTime
+
+  /// Where stock leaves, for TRANSFER and JOURNAL-out. Null means unlocated.
+  fromWarehouseId String?
+  /// Where it arrives, for TRANSFER and JOURNAL-in.
+  toWarehouseId   String?
+
+  /// Why. Free text, and it matters more here than anywhere else in the
+  /// system: an adjustment with no reason is indistinguishable from theft.
+  reason    String?
+  narration String?
+
+  /// Set when the money side has been posted. Null means the stock moved and
+  /// the ledger has not been told -- see the note above.
+  postedAt DateTime?
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  fromWarehouse Warehouse?          @relation("StockDocumentFrom", fields: [fromWarehouseId], references: [id])
+  toWarehouse   Warehouse?          @relation("StockDocumentTo", fields: [toWarehouseId], references: [id])
+  items         StockDocumentItem[]
+
+  @@unique([tenantId, type, number])
+  @@index([tenantId, date])
+  @@map("stock_documents")
+}
+
+model StockDocumentItem {
+  id              String @id @default(uuid())
+  stockDocumentId String
+  productId       String
+
+  /// Unsigned. The document's type and the warehouse fields decide direction,
+  /// the same way a payment's method decides its instrument -- so a line can
+  /// never contradict its document.
+  quantity Decimal @db.Decimal(18, 4)
+
+  /// Per-unit cost. Carried so the movement it creates values correctly: a
+  /// transfer at zero would make the receiving warehouse hold free stock.
+  rate Decimal @default(0) @db.Decimal(18, 2)
+
+  batchNumber  String?
+  serialNumber String?
+  expiryDate   DateTime?
+
+  narration String?
+
+  stockDocument StockDocument @relation(fields: [stockDocumentId], references: [id], onDelete: Cascade)
+  product       Product       @relation(fields: [productId], references: [id])
+
+  @@index([stockDocumentId])
+  @@map("stock_document_items")
 }

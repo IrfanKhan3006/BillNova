@@ -44,8 +44,17 @@ export interface DocumentNumberConfig {
   delegate: NumberedDelegate;
   /** Column holding the human-readable number, e.g. 'quotationNumber' */
   numberField: string;
-  /** Tenant column holding the counter, e.g. 'quotationCounter' */
-  counterField: string;
+  /**
+   * Tenant column holding the counter, e.g. 'quotationCounter'.
+   *
+   * Optional. A document type with no counter column -- stock transfers,
+   * adjustments and journals have none -- omits it, and then no tenant row is
+   * touched at all. Passing a column that is not a counter (`id`, say) used
+   * to be the only way to opt out and wrote the counter into that column,
+   * which failed loudly on `id` and would have silently corrupted anything
+   * else.
+   */
+  counterField?: string;
   prefix: string;
   currentCounter: number;
   /**
@@ -90,10 +99,12 @@ export async function generateDocumentNumber(
       // The legacy counter is kept in step so that a rollback of the series
       // table -- or a tenant moved back to the fallback -- does not start
       // handing out numbers that already exist.
-      await tx.tenant.update({
-        where: { id: tenantId },
-        data: { [config.counterField]: allocated.counter },
-      });
+      if (config.counterField) {
+        await tx.tenant.update({
+          where: { id: tenantId },
+          data: { [config.counterField]: allocated.counter },
+        });
+      }
 
       return {
         documentNumber: allocated.documentNumber,
@@ -124,10 +135,12 @@ export async function generateDocumentNumber(
     });
   }
 
-  await tx.tenant.update({
-    where: { id: tenantId },
-    data: { [config.counterField]: nextCounter },
-  });
+  if (config.counterField) {
+    await tx.tenant.update({
+      where: { id: tenantId },
+      data: { [config.counterField]: nextCounter },
+    });
+  }
 
   return { documentNumber, nextCounter };
 }
@@ -166,6 +179,20 @@ export interface ComputedLine {
   cessRate: number;
   cessAmount: number;
   uqc: string | null;
+
+  // ─── Inventory dimensions ─────────────────────────────────────────────────
+  // Which lot, unit and location this line moves. Carried through here rather
+  // than zipped back onto the lines by index, because the computed lines are
+  // 1:1 with the input items only as long as nobody filters them -- and the
+  // GST heads above are the cautionary tale for what happens when a column
+  // exists and the path that should fill it does not.
+  //
+  // Passed straight through: these are the user's facts about the goods, not
+  // anything this function computes.
+  warehouseId: string | null;
+  batchNumber: string | null;
+  serialNumber: string | null;
+  expiryDate: Date | null;
 }
 
 /** The document-level GST facts the line split depends on. */
@@ -381,6 +408,15 @@ export function computeDocumentTotals(
       // rather than guessing: a wrong UQC is filed and mismatches at the
       // buyer's end, a null is refused by the generator and fixed.
       uqc: toUqc(item.uqc) ?? toUqc(product?.unit) ?? null,
+
+      // The lot, unit and location, straight from the caller. Trimmed to null
+      // so that an empty box in the form does not become an empty-string
+      // batch number -- which would look like a real lot in every grouping
+      // and match nothing.
+      warehouseId: blankToNull(item.warehouseId),
+      batchNumber: blankToNull(item.batchNumber),
+      serialNumber: blankToNull(item.serialNumber),
+      expiryDate: item.expiryDate ? new Date(item.expiryDate) : null,
     });
   }
 
@@ -412,6 +448,12 @@ export function computeDocumentTotals(
  * Replaces the per-line `findFirst` the invoice and purchase services used to
  * run inside their write transaction (one query per line, N+1).
  */
+/** '' and '   ' are not values. Used for the inventory dimensions. */
+function blankToNull(value: unknown): string | null {
+  const text = String(value ?? '').trim();
+  return text === '' ? null : text;
+}
+
 export async function loadProductMap(
   tx: any,
   tenantId: string,

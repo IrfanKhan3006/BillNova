@@ -17,6 +17,7 @@ import {
   IsArray,
   ValidateNested,
   IsBoolean,
+  IsDateString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -52,6 +53,27 @@ class CreatePurchaseItemDto {
   @IsOptional()
   @IsString()
   hsnCode?: string;
+
+  // ─── Inventory dimensions (roadmap Phase 3) ───────────────────────────────
+  // Which lot, unit and location this line moves. Without these on the DTO
+  // the validation pipe strips them, which is how a column comes to exist and
+  // never be written -- the failure mode this codebase has now hit five
+  // times.
+  @IsOptional()
+  @IsString()
+  warehouseId?: string;
+
+  @IsOptional()
+  @IsString()
+  batchNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  serialNumber?: string;
+
+  @IsOptional()
+  @IsDateString()
+  expiryDate?: string;
 }
 
 class CreatePurchaseInvoiceDto {
